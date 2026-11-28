@@ -22,10 +22,10 @@
       </a>
 
       <nav class="nav-links">
-        <a href="#gallery" data-i18n="nav.gallery">能力画廊</a>
+        <a href="#gallery" data-i18n="nav.gallery">影院画廊</a>
         <a href="#features" data-i18n="nav.features">核心引擎</a>
         <a href="#cli" data-i18n="nav.cli">CLI 与自动化</a>
-        <a href="#compare" data-i18n="nav.compare">对比</a>
+        <a href="#compare" data-i18n="nav.compare">方案对比</a>
         <a href="#faq" data-i18n="nav.faq">FAQ</a>
       </nav>
 
@@ -42,8 +42,12 @@
   </header>
 
   <main>
-    <!-- Hero Section + Composite Retina Desktop Stage -->
+    <!-- Hero Section -->
     <section class="hero container">
+      <div class="hero-icon-showcase">
+        <img src="./assets/logo.png" alt="Helios App Icon" class="hero-app-icon" />
+      </div>
+
       <div class="hero-badge">
         <span class="pulse-dot"></span>
         <span data-i18n="hero.eyebrow">Apple Silicon M1–M5 原生架构 · 100% 开源免费 · 零驱动无侵入</span>
@@ -63,7 +67,7 @@
           <span data-i18n="hero.ctaSource">浏览完整源码 (main)</span>
         </a>
         <a href="#gallery" class="btn btn-lg btn-ghost">
-          <span data-i18n="hero.ctaGallery">浏览高清界面画廊 ↓</span>
+          <span data-i18n="hero.ctaGallery">进入影院级界面画廊 ↓</span>
         </a>
       </div>
 
@@ -76,252 +80,233 @@
         <span class="dot">·</span>
         <span data-i18n="spec.tests">72 项真机自测断言验证</span>
       </div>
-
-      <!-- Hero Composite Stage with Appearance Toggle -->
-      <div class="hero-stage-card">
-        <div class="hero-stage-toolbar">
-          <div class="stage-label">
-            <span class="win-dot red"></span>
-            <span class="win-dot yellow"></span>
-            <span class="win-dot green"></span>
-            <span class="stage-caption-text" data-i18n="hero.stageTitle">Helios Studio 屏幕工作台 + 菜单栏极简浮窗（点击任意图片放大检视 @2x 原图）</span>
-          </div>
-          <div class="appearance-switch" role="group" aria-label="UI Appearance Preview">
-            <button type="button" class="app-mode-btn active" data-hero-mode="dark" data-i18n="hero.darkUI">🌙 深色界面</button>
-            <button type="button" class="app-mode-btn" data-hero-mode="light" data-i18n="hero.lightUI">☀️ 浅色界面</button>
-          </div>
-        </div>
-
-        <div class="hero-composite">
-          <img
-            id="heroStudioImg"
-            src="./assets/studio-display-dark.png"
-            alt="Helios Studio 屏幕工作台"
-            class="hero-main-shot zoomable"
-            data-caption="Helios Studio · 屏幕工作台（空间桌面拓扑 + 四维 Bento 检视器）"
-          />
-          <img
-            id="heroPopoverImg"
-            src="./assets/menu-compact-dark.png"
-            alt="Helios 菜单栏极简面板"
-            class="hero-floating-popover zoomable"
-            data-caption="Helios 菜单栏极简收起态（高频亮度/缩放滑块 + 离线内置屏一键点亮开关）"
-          />
-        </div>
-      </div>
     </section>
 
-    <!-- Interactive Capability Gallery Carousel -->
-    <section id="gallery" class="section container">
-      <div class="section-header">
-        <span class="eyebrow-tag" data-i18n="gallery.eyebrow">RETINA GALLERY · 视网膜实拍画廊</span>
-        <h2 data-i18n="gallery.title">六大核心工作流，一镜到底</h2>
-        <p data-i18n="gallery.desc">从右上角轻量快控到专业底层寄存器实验室，切换下方画廊标签或按键盘 ← → 键逐帧浏览。</p>
+    <!-- ================================================================
+         CINEMATIC 3D THEATER GALLERY (Ambilight + 3D Neighbor Peek + Auto-Reel)
+         ================================================================ -->
+    <section id="gallery" class="cinema-section">
+      <!-- Overhead Theater Projector Cone + Dynamic Ambilight Halo -->
+      <div class="cinema-projector-beam" aria-hidden="true"></div>
+      <div id="cinemaAmbilight" class="cinema-ambilight" aria-hidden="true"></div>
+
+      <div class="container cinema-header">
+        <span class="eyebrow-tag" data-i18n="gallery.eyebrow">CINEMA SHOWCASE · 沉浸式实拍画廊</span>
+        <h2 data-i18n="gallery.title">六幕光影舞台，尽览全栈细节</h2>
+        <p data-i18n="gallery.desc">点击左右侧翼银幕、滑动触控板或按键盘 ← → 键切换场景；点击中央画面开启 @2x 视网膜原尺寸灯箱。</p>
       </div>
 
-      <div class="gallery-shell">
-        <!-- Filmstrip Selector Pills -->
-        <div class="gallery-nav-bar">
-          <div class="gallery-pills" role="tablist">
-            <button class="gallery-pill active" data-slide="0" type="button" data-i18n="g.tab0">01 · 空间屏幕工作台</button>
-            <button class="gallery-pill" data-slide="1" type="button" data-i18n="g.tab1">02 · 菜单栏全能快控</button>
-            <button class="gallery-pill" data-slide="2" type="button" data-i18n="g.tab2">03 · 极简折叠与内联子面板</button>
-            <button class="gallery-pill" data-slide="3" type="button" data-i18n="g.tab3">04 · 虚拟屏与流媒体</button>
-            <button class="gallery-pill" data-slide="4" type="button" data-i18n="g.tab4">05 · 场景联动与智能规则</button>
-            <button class="gallery-pill" data-slide="5" type="button" data-i18n="g.tab5">06 · 硬件寄存器实验室</button>
-          </div>
-          <div class="gallery-arrows">
-            <button id="galleryPrev" class="arrow-btn" type="button" aria-label="Previous slide">←</button>
-            <button id="galleryNext" class="arrow-btn" type="button" aria-label="Next slide">→</button>
-          </div>
-        </div>
+      <!-- Scene Chapter Tabs -->
+      <div class="container cinema-chapters" role="tablist">
+        <button class="chapter-tab active" data-slide="0" type="button">
+          <span class="chapter-idx">01</span>
+          <span data-i18n="g.tab0">空间屏幕工作台</span>
+        </button>
+        <button class="chapter-tab" data-slide="1" type="button">
+          <span class="chapter-idx">02</span>
+          <span data-i18n="g.tab1">双色控制中心</span>
+        </button>
+        <button class="chapter-tab" data-slide="2" type="button">
+          <span class="chapter-idx">03</span>
+          <span data-i18n="g.tab2">极简与内联子面板</span>
+        </button>
+        <button class="chapter-tab" data-slide="3" type="button">
+          <span class="chapter-idx">04</span>
+          <span data-i18n="g.tab3">虚拟屏与流媒体</span>
+        </button>
+        <button class="chapter-tab" data-slide="4" type="button">
+          <span class="chapter-idx">05</span>
+          <span data-i18n="g.tab4">智能联动与 KVM</span>
+        </button>
+        <button class="chapter-tab" data-slide="5" type="button">
+          <span class="chapter-idx">06</span>
+          <span data-i18n="g.tab5">硬件寄存器实验室</span>
+        </button>
+      </div>
 
-        <!-- Gallery Slides Stage -->
-        <div class="gallery-viewport">
-          <!-- Slide 0: Display Studio -->
-          <div class="gallery-slide active" data-index="0">
-            <div class="slide-media-wide">
+      <!-- 3D Perspective Widescreen Theater Stage -->
+      <div id="cinemaStageWrap" class="cinema-stage-wrap">
+        <button id="cinemaPrev" class="cinema-paddle prev" type="button" aria-label="上一幕">‹</button>
+        <button id="cinemaNext" class="cinema-paddle next" type="button" aria-label="下一幕">›</button>
+
+        <div id="cinemaTrack" class="cinema-track">
+          <!-- Scene 0: Display Studio (With Dark/Light Appearance Switcher!) -->
+          <article class="cinema-card" data-index="0" data-pos="0" data-aura1="#ff7a28" data-aura2="#2563eb">
+            <div class="screen-bezel studio-bezel">
+              <div class="card-floating-badge top-right">
+                <button type="button" class="mini-ui-toggle active" data-studio-mode="dark">🌙 深色</button>
+                <button type="button" class="mini-ui-toggle" data-studio-mode="light">☀️ 浅色</button>
+              </div>
               <img
+                id="studioThemeShot"
                 src="./assets/studio-display-dark.png"
                 alt="空间屏幕工作台"
-                class="studio-img zoomable"
-                data-caption="01 · 屏幕工作台：可视化多屏空间排布 + 亮度护眼 / HiDPI 高刷锁定 / KVM 信号源 / 电子墨水灰度四维一体检视"
+                class="cinema-studio-img zoomable"
+                data-caption="01 · 屏幕工作台：可视化多屏空间排布 + 亮度护眼 / HiDPI 高刷锁定 / KVM 信号源 / 电子墨水灰度四维检视"
               />
             </div>
-            <div class="slide-meta">
-              <div>
-                <h3 data-i18n="g0.title">空间桌面拓扑 + 四维 Bento 检视器</h3>
-                <p data-i18n="g0.desc">告别深层折叠设置页：上方直观呈现在线主屏与「息屏待命槽」中的内建屏幕（支持拖拽排布与一键闪烁定位），下方四张卡片同步掌控物理尼特亮度、HiDPI `Aa` 缩放档位、DDC 输入源盲切以及电子墨水屏灰度模式。</p>
-              </div>
-              <div class="chip-group">
-                <span class="meta-chip">拖拽空间排屏</span>
-                <span class="meta-chip">防休眠掉高刷锁</span>
-                <span class="meta-chip">电子墨水阅读</span>
-                <span class="meta-chip">一键闪烁定位</span>
-              </div>
-            </div>
-          </div>
+          </article>
 
-          <!-- Slide 1: Expanded Menu Dark + Light -->
-          <div class="gallery-slide" data-index="1">
-            <div class="slide-media-dual">
-              <figure class="popover-figure">
-                <img
-                  src="./assets/menu-expanded-dark.png"
-                  alt="深色完整控制中心菜单"
-                  class="popover-img zoomable"
-                  data-caption="菜单栏完整展开态（深色外观）：三大直觉胶囊滑块 + 12 项纵向二级菜单 + 圆形快捷开关 + 底部离线内建屏开关"
-                />
-                <figcaption>Dark Aqua 深色毛玻璃</figcaption>
-              </figure>
-              <figure class="popover-figure">
-                <img
-                  src="./assets/menu-expanded-light.png"
-                  alt="浅色完整控制中心菜单"
-                  class="popover-img zoomable"
-                  data-caption="菜单栏完整展开态（浅色外观）：原生适配 macOS 浅色控制中心美学"
-                />
-                <figcaption>Light Aqua 浅色毛玻璃</figcaption>
-              </figure>
-            </div>
-            <div class="slide-meta">
-              <div>
-                <h3 data-i18n="g1.title">原生控制中心级菜单，深浅双色自适应</h3>
-                <p data-i18n="g1.desc">置顶锚定在菜单栏图标正下方，无横向滚动条：集成了带实时物理 Nits 读数的组合亮度滑块、免驱/硬件音量滑块、松手生效的分辨率无级滑块，以及常驻底部的「内建显示屏」一键点亮开关。</p>
-              </div>
-              <div class="chip-group">
-                <span class="meta-chip">120fps 异步 DDC 滑块</span>
-                <span class="meta-chip">松手生效防闪屏</span>
-                <span class="meta-chip">内建屏常驻恢复</span>
-              </div>
-            </div>
-          </div>
+          <!-- Scene 1: Art-Directed Widescreen Menu Showcase (Dark + Light Floating Over Aurora Stage) -->
+          <article class="cinema-card" data-index="1" data-pos="1" data-aura1="#00c6ff" data-aura2="#6366f1">
+            <div class="screen-bezel composition-bezel aurora-blue">
+              <div class="stage-grid-overlay" aria-hidden="true"></div>
+              <div class="dual-popover-showcase">
+                <div class="floating-callout left-callout">
+                  <span class="callout-dot"></span>
+                  <div>
+                    <strong>120fps 异步 DDC 胶囊滑块</strong>
+                    <p>实时物理 Nits 换算 · 分辨率松手生效不闪屏</p>
+                  </div>
+                </div>
 
-          <!-- Slide 2: Compact Mode + Inline Submenus Trio -->
-          <div class="gallery-slide" data-index="2">
-            <div class="slide-media-trio">
-              <figure class="popover-figure">
-                <img
-                  src="./assets/menu-compact-dark.png"
-                  alt="极简收起模式"
-                  class="popover-img-compact zoomable"
-                  data-caption="极简收起模式：点击底部胶囊按钮瞬间折叠低频项，面板顶部锁定不关闭"
-                />
-                <figcaption>极简收起态 (`^ / v` 记忆)</figcaption>
-              </figure>
-              <figure class="popover-figure">
-                <img
-                  src="./assets/menu-submenu-kvm.png"
-                  alt="工作区场景与一键 KVM 二级菜单"
-                  class="popover-img-compact zoomable"
-                  data-caption="内联二级面板：一键切换外接独显（开盖息屏）/ 双屏扩展 / 电子墨水阅读模式，直控夜览、原彩与深色外观"
-                />
-                <figcaption>内联场景与一键 KVM</figcaption>
-              </figure>
-              <figure class="popover-figure">
-                <img
-                  src="./assets/menu-submenu-eq.png"
-                  alt="免驱软件音频三段均衡器"
-                  class="popover-img-compact zoomable"
-                  data-caption="内联设备控制面板：免驱软件数字音频低/中/高频三段均衡器 + VMM7100 HDMI 转换芯片软复位"
-                />
-                <figcaption>免驱三段均衡器 &amp; 芯片复位</figcaption>
-              </figure>
-            </div>
-            <div class="slide-meta">
-              <div>
-                <h3 data-i18n="g2.title">收放自如：极简胶囊模式与零跳转内联子面板</h3>
-                <p data-i18n="g2.desc">日常办公只需展开 260pt 高的极简卡片；需要调音或切场景时，直接在浮窗内丝滑推入二级面板（支持 `ESC` 键逐级返回），操作全程不打断当前全屏应用焦点。</p>
-              </div>
-              <div class="chip-group">
-                <span class="meta-chip">顶边锚定平滑伸缩</span>
-                <span class="meta-chip">ESC 逐级回退</span>
-                <span class="meta-chip">三段 Biquad EQ</span>
-              </div>
-            </div>
-          </div>
+                <div class="popover-pair">
+                  <div class="popover-frame tilt-left">
+                    <img
+                      src="./assets/menu-expanded-dark.png"
+                      alt="深色控制中心菜单"
+                      class="composed-popover-tall zoomable"
+                      data-caption="菜单栏完整展开态（Dark Aqua）：三大直觉胶囊滑块 + 12 项内联二级菜单 + 离线内建屏开关"
+                    />
+                    <span class="frame-tag">Dark Aqua</span>
+                  </div>
+                  <div class="popover-frame tilt-right">
+                    <img
+                      src="./assets/menu-expanded-light.png"
+                      alt="浅色控制中心菜单"
+                      class="composed-popover-tall zoomable"
+                      data-caption="菜单栏完整展开态（Light Aqua）：原生贴合 macOS 浅色毛玻璃控制中心"
+                    />
+                    <span class="frame-tag">Light Aqua</span>
+                  </div>
+                </div>
 
-          <!-- Slide 3: Virtual Screens & Streaming -->
-          <div class="gallery-slide" data-index="3">
-            <div class="slide-media-wide">
+                <div class="floating-callout right-callout">
+                  <span class="callout-dot orange"></span>
+                  <div>
+                    <strong>离线内建屏常驻守护</strong>
+                    <p>开盖息屏后底部独立开关随时一键恢复点亮</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Scene 2: Art-Directed Widescreen Trio (Compact Pill + KVM Submenu + 3-Band EQ) -->
+          <article class="cinema-card" data-index="2" data-pos="2" data-aura1="#ffb03a" data-aura2="#9d4edd">
+            <div class="screen-bezel composition-bezel aurora-amber">
+              <div class="stage-grid-overlay" aria-hidden="true"></div>
+              <div class="trio-popover-showcase">
+                <div class="trio-item side-left">
+                  <img
+                    src="./assets/menu-submenu-kvm.png"
+                    alt="工作区场景与 KVM 二级面板"
+                    class="composed-popover-card zoomable"
+                    data-caption="内联场景与 KVM 面板：一键切换外接独显（开盖息屏）/ 双屏扩展 / 电子墨水阅读模式"
+                  />
+                  <span class="frame-tag">一键工作区与夜览原彩</span>
+                </div>
+
+                <div class="trio-item center-hero">
+                  <img
+                    src="./assets/menu-compact-dark.png"
+                    alt="极简收起模式"
+                    class="composed-popover-card hero-elevated zoomable"
+                    data-caption="极简收起模式：点击底部胶囊按钮瞬间折叠低频项，顶边锁定不关闭面板"
+                  />
+                  <span class="frame-tag accent">极简收起态 (^ / v 记忆)</span>
+                </div>
+
+                <div class="trio-item side-right">
+                  <img
+                    src="./assets/menu-submenu-eq.png"
+                    alt="免驱软件音频三段均衡器"
+                    class="composed-popover-card zoomable"
+                    data-caption="内联设备控制面板：免驱软件数字音频低/中/高频三段均衡器 + VMM7100 转换芯片软复位"
+                  />
+                  <span class="frame-tag">免驱三段 EQ 与芯片救援</span>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Scene 3: Virtual Screens & Streaming -->
+          <article class="cinema-card" data-index="3" data-pos="3" data-aura1="#8b5cf6" data-aura2="#06b6d4">
+            <div class="screen-bezel studio-bezel">
               <img
                 src="./assets/studio-virtual-streams.png"
                 alt="虚拟屏幕与实时画面流"
-                class="studio-img zoomable"
-                data-caption="04 · 虚拟屏与流媒体：CGVirtualDisplay 4K/3:2 虚拟显示器、ScreenCaptureKit 零拷贝画中画、提词器翻转与 iPad 竖屏随航"
+                class="cinema-studio-img zoomable"
+                data-caption="04 · 虚拟屏与流媒体：CGVirtualDisplay 无头 4K/3:2 虚拟屏、零拷贝画中画、分光镜提词器翻转与 iPad 竖屏随航"
               />
             </div>
-            <div class="slide-meta">
-              <div>
-                <h3 data-i18n="g3.title">无需诱骗器：纯软件高分虚拟屏幕与零拷贝画面流</h3>
-                <p data-i18n="g3.desc">一键为无头 Mac mini 远程桌面或非 4K 外接屏创建 `16:9` / `3:2` HiDPI 虚拟屏幕；基于 `ScreenCaptureKit` `IOSurface` 零拷贝渲染悬浮画中画、分光镜提词器水平翻转流，并突破苹果限制实现 iPad 竖屏随航。</p>
-              </div>
-              <div class="chip-group">
-                <span class="meta-chip">CGVirtualDisplay</span>
-                <span class="meta-chip">2K 屏超采样 HiDPI</span>
-                <span class="meta-chip">提词器水平镜像</span>
-                <span class="meta-chip">iPad 竖屏随航</span>
-              </div>
-            </div>
-          </div>
+          </article>
 
-          <!-- Slide 4: Scenes & Automation -->
-          <div class="gallery-slide" data-index="4">
-            <div class="slide-media-wide">
+          <!-- Scene 4: Scenes & Automation -->
+          <article class="cinema-card" data-index="4" data-pos="-2" data-aura1="#10b981" data-aura2="#f59e0b">
+            <div class="screen-bezel studio-bezel">
               <img
                 src="./assets/studio-scenes-automation.png"
                 alt="场景预设与智能联动"
-                class="studio-img zoomable"
-                data-caption="05 · 场景与自动化：一键工作区场景快照、跨屏物理 Nits 亮度同步、进入 HDR 自动关夜览、灵动岛 OSD 及 Shell 脚本钩子"
+                class="cinema-studio-img zoomable"
+                data-caption="05 · 场景与自动化：一键工作区快照、跨屏物理 Nits 亮度对齐、进入 HDR 自动关夜览、灵动岛 OSD 及 Shell 脚本钩子"
               />
             </div>
-            <div class="slide-meta">
-              <div>
-                <h3 data-i18n="g4.title">多屏感知智能规则、灵动岛 OSD 与热插拔钩子</h3>
-                <p data-i18n="g4.desc">将当前屏幕开关与亮度保存为一键场景卡片；自动在接入外接显示器时开盖息屏、按真实物理尼特同步跨屏亮度、进入 HDR 游戏电影时自动关夜览防偏黄，并向 MediaMate / Alcove 等刘海软件广播实时状态。</p>
-              </div>
-              <div class="chip-group">
-                <span class="meta-chip">Nits 物理曲线对齐</span>
-                <span class="meta-chip">HDR 自动关夜览</span>
-                <span class="meta-chip">灵动岛胶囊 OSD</span>
-                <span class="meta-chip">Shell 触发器钩子</span>
-              </div>
-            </div>
-          </div>
+          </article>
 
-          <!-- Slide 5: Hardware Lab -->
-          <div class="gallery-slide" data-index="5">
-            <div class="slide-media-wide">
+          <!-- Scene 5: Hardware Lab -->
+          <article class="cinema-card" data-index="5" data-pos="-1" data-aura1="#14b8a6" data-aura2="#3b82f6">
+            <div class="screen-bezel studio-bezel">
               <img
                 src="./assets/studio-hardware-lab.png"
                 alt="硬件实验室与内建终端"
-                class="studio-img zoomable"
-                data-caption="06 · 硬件实验室：实时读取物理 I2C 256 字节原始 EDID、DPCD 链路寄存器、DSC 压缩报文与交互式内建 CLI 终端"
+                class="cinema-studio-img zoomable"
+                data-caption="06 · 硬件实验室：实时读取物理 I2C 256 字节原始 EDID、DPCD 带宽寄存器、DSC 压缩报文与交互式内建 CLI 终端"
               />
             </div>
-            <div class="slide-meta">
-              <div>
-                <h3 data-i18n="g5.title">硬件实验室：直探 I2C EDID、DPCD 寄存器与内建终端</h3>
-                <p data-i18n="g5.desc">直接从 Apple Silicon `DCPAVServiceProxy` 与 `DCPDPDeviceProxy` 读取物理显示器 256 字节原始 EDID、HBR2/HBR3/UHBR 通道速率、VESA DSC 1.2a PPS 压缩参数与 HDMI-CEC 隧道能力，内置可交互的 `helios >` 命令台。</p>
-              </div>
-              <div class="chip-group">
-                <span class="meta-chip">硬件 I2C EDID 解码</span>
-                <span class="meta-chip">DPCD / DSC 报文</span>
-                <span class="meta-chip">VMM7100 软复位</span>
-                <span class="meta-chip">内建交互式 CLI</span>
-              </div>
-            </div>
-          </div>
+          </article>
         </div>
 
-        <!-- Slide Progress Dots -->
-        <div class="gallery-dots" aria-hidden="true">
-          <span class="g-dot active" data-dot="0"></span>
-          <span class="g-dot" data-dot="1"></span>
-          <span class="g-dot" data-dot="2"></span>
-          <span class="g-dot" data-dot="3"></span>
-          <span class="g-dot" data-dot="4"></span>
-          <span class="g-dot" data-dot="5"></span>
+        <!-- Theater Floor Ambient Reflection Glow -->
+        <div id="cinemaReflection" class="cinema-floor-reflection" aria-hidden="true"></div>
+      </div>
+
+      <!-- Apple-Style Floating Cinema Control Dock (Play/Pause + Progress Reel + Caption Story) -->
+      <div class="container cinema-footer">
+        <div class="cinema-control-dock">
+          <button id="reelPlayToggle" class="reel-play-btn" type="button" title="暂停/播放自动放映" aria-label="Play or pause">
+            <span id="reelPlayIcon">❚❚</span>
+          </button>
+
+          <div class="reel-dots" role="tablist">
+            <button class="reel-dot active" data-dot="0" type="button" aria-label="Slide 1"><span class="reel-fill"></span></button>
+            <button class="reel-dot" data-dot="1" type="button" aria-label="Slide 2"><span class="reel-fill"></span></button>
+            <button class="reel-dot" data-dot="2" type="button" aria-label="Slide 3"><span class="reel-fill"></span></button>
+            <button class="reel-dot" data-dot="3" type="button" aria-label="Slide 4"><span class="reel-fill"></span></button>
+            <button class="reel-dot" data-dot="4" type="button" aria-label="Slide 5"><span class="reel-fill"></span></button>
+            <button class="reel-dot" data-dot="5" type="button" aria-label="Slide 6"><span class="reel-fill"></span></button>
+          </div>
+
+          <button id="theaterDimBtn" class="reel-dim-btn" type="button" title="影院熄灯沉浸模式">
+            <span>🎬 熄灯观影</span>
+          </button>
+
+          <button id="zoomCurrentBtn" class="reel-zoom-btn" type="button" title="放大查看当前画面">
+            <span>🔍 原图检视</span>
+          </button>
+        </div>
+
+        <!-- Animated Cinema Story Caption -->
+        <div id="cinemaStoryBox" class="cinema-story">
+          <div class="story-step-badge" id="storyBadge">SCENE 01 / 06</div>
+          <h3 id="storyTitle">空间桌面拓扑 + 四维 Bento 检视器</h3>
+          <p id="storyDesc">上方直观呈现在线主屏与「息屏待命槽」中的内建屏幕（支持拖拽排布与一键闪烁定位），下方四张卡片同步掌控物理尼特亮度、HiDPI Aa 缩放档位、DDC 输入源盲切以及电子墨水屏灰度模式。</p>
+          <div id="storyChips" class="chip-group">
+            <span class="meta-chip">拖拽空间排屏</span>
+            <span class="meta-chip">防休眠掉高刷锁</span>
+            <span class="meta-chip">电子墨水阅读</span>
+            <span class="meta-chip">一键闪烁定位</span>
+          </div>
         </div>
       </div>
     </section>
