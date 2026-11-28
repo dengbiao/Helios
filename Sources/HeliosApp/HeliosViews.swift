@@ -3,12 +3,58 @@ import AppKit
 import UniformTypeIdentifiers
 import HeliosKit
 
-// MARK: - Intrinsic Height Preference Key for Top-Anchored Smooth Resize
+// MARK: - Intrinsic Height Preference Key & Smooth 120fps Accordion Fold Layout
 
 private struct PopoverContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
+    }
+}
+
+/// Custom animatable SwiftUI Layout that smoothly folds/unfolds its child height (`0.0 ... 1.0`) from bottom-to-top
+/// without unmounting views or teleporting layout height on Frame 1!
+private struct AccordionFoldLayout: Layout {
+    var progress: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let sub = subviews.first else { return .zero }
+        let natural = sub.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        let clamped = max(0, min(1, progress))
+        return CGSize(width: natural.width, height: natural.height * clamped)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let sub = subviews.first else { return }
+        let natural = sub.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+        // Anchor child's bottom to bounds.maxY so as bounds.height shrinks -> 0,
+        // the drawer physically slides/folds UPWARD underneath the top sliders together with the rising '^' handle!
+        sub.place(
+            at: CGPoint(x: bounds.minX, y: bounds.maxY),
+            anchor: .bottomLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: natural.height)
+        )
+    }
+}
+
+private struct CollapsibleFoldContainer<Content: View>: View {
+    let isExpanded: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        AccordionFoldLayout(progress: isExpanded ? 1.0 : 0.0) {
+            content
+                .opacity(isExpanded ? 1.0 : 0.0)
+                .scaleEffect(x: 1.0, y: isExpanded ? 1.0 : 0.94, anchor: .top)
+        }
+        .clipped()
+        .allowsHitTesting(isExpanded)
+        .accessibilityHidden(!isExpanded)
     }
 }
 
@@ -43,6 +89,7 @@ public struct HeliosMenuBarPopoverView: View {
     let onOpenDashboard: () -> Void
     var onPreferredHeightChange: ((CGFloat) -> Void)?
     var registerEscapeHandler: ((@escaping () -> Bool) -> Void)?
+    var initialSubmenuKey: String?
 
     @State private var activeSubmenu: PopoverSubmenuRoute? = nil
     @State private var errorBanner: String? = nil
@@ -54,7 +101,8 @@ public struct HeliosMenuBarPopoverView: View {
         coordinator: HeliosCoordinator,
         onOpenDashboard: @escaping () -> Void,
         onPreferredHeightChange: ((CGFloat) -> Void)? = nil,
-        registerEscapeHandler: ((@escaping () -> Bool) -> Void)? = nil
+        registerEscapeHandler: ((@escaping () -> Bool) -> Void)? = nil,
+        initialSubmenuKey: String? = nil
     ) {
         self.coordinator = coordinator
         self.topology = coordinator.topology
@@ -67,6 +115,7 @@ public struct HeliosMenuBarPopoverView: View {
         self.onOpenDashboard = onOpenDashboard
         self.onPreferredHeightChange = onPreferredHeightChange
         self.registerEscapeHandler = registerEscapeHandler
+        self.initialSubmenuKey = initialSubmenuKey
     }
 
     private var visibleDisplays: [DisplayDevice] {
@@ -87,38 +136,57 @@ public struct HeliosMenuBarPopoverView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 10) {
-            if let route = activeSubmenu {
-                submenuPanel(for: route)
-            } else {
-                mainVerticalPanel
-            }
+        VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                if let route = activeSubmenu {
+                    submenuPanel(for: route)
+                } else {
+                    mainVerticalPanel
+                }
 
-            footerBar
-        }
-        .padding(12)
-        .frame(width: 328)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.26), lineWidth: 0.8)
-        )
-        .background(
-            GeometryReader { geo in
-                Color.clear.preference(key: PopoverContentHeightKey.self, value: geo.size.height)
+                footerBar
             }
-        )
+            .padding(12)
+            .frame(width: 328)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .shadow(color: .black.opacity(0.22), radius: 14, x: 0, y: 6)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+            )
+            .background(
+                GeometryReader { geo in
+                    Color.clear.preference(key: PopoverContentHeightKey.self, value: geo.size.height)
+                }
+            )
+            .padding(.horizontal, 14)
+            .padding(.top, 4)
+            .padding(.bottom, 20)
+
+            // Absorbs any extra transparent NSPanel height at the BOTTOM so the glass card's TOP edge never budges even 1px!
+            Spacer(minLength: 0)
+        }
+        .frame(width: 356)
         .onPreferenceChange(PopoverContentHeightKey.self) { h in
             onPreferredHeightChange?(h)
         }
         .onAppear {
+            if let key = initialSubmenuKey, activeSubmenu == nil, let dev = onlineDisplays.first {
+                switch key {
+                case "kvm": activeSubmenu = .scenesAndKVM(dev)
+                case "eq": activeSubmenu = .deviceAndEQ(dev)
+                case "color": activeSubmenu = .colorModes(dev)
+                case "input": activeSubmenu = .inputSources(dev)
+                default: break
+                }
+            }
             registerEscapeHandler? {
                 if activeSubmenu != nil {
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) {
                         activeSubmenu = nil
                     }
                     return true
@@ -168,12 +236,15 @@ public struct HeliosMenuBarPopoverView: View {
     @ViewBuilder
     private func onlineDisplaySection(for dev: DisplayDevice) -> some View {
         let isCollapsed = coordinator.isDisplayCollapsedInMenu(dev.uuid)
+        let curModeLabel = dev.currentMode.map { "\($0.width)×\($0.height)" }
+        let curRemap = colorManager.remapModeByUUID[dev.uuid] ?? .standard
+        let remapLabel: String? = (curRemap == .standard) ? nil : (curRemap == .grayscale ? "墨水灰度" : "反色")
 
-        VStack(spacing: 10) {
+        VStack(spacing: 0) {
             // 1. Top Elevated Display Pill Header
             topDisplayHeaderCard(for: dev)
 
-            // Undo Resolution Banner (Appears when user just switched resolution so accidental bad modes are 1-click reversible!)
+            // Undo Resolution Banner
             if let undoInfo = coordinator.lastUndoableModeByUUID[dev.uuid] {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.uturn.backward.circle.fill")
@@ -200,61 +271,61 @@ public struct HeliosMenuBarPopoverView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+                .padding(.top, 8)
             }
 
-            // 2. Sliders (Compact: Brightness + Resolution | Expanded: Brightness + Volume + Resolution)
-            slidersSection(for: dev, isCompact: isCollapsed)
+            // 2. Sliders (Volume smoothly folds its height via CollapsibleFoldContainer!)
+            slidersSection(for: dev, isExpanded: !isCollapsed)
+                .padding(.top, 10)
 
-            // 3. Expanded Details: Submenu List (with right-side current state summaries!) + Circular Quick Toggles
-            if !isCollapsed {
-                let curModeLabel = dev.currentMode.map { "\($0.width)×\($0.height)" }
-                let curRemap = colorManager.remapModeByUUID[dev.uuid] ?? .standard
-                let remapLabel: String? = (curRemap == .standard) ? nil : (curRemap == .grayscale ? "墨水灰度" : "反色")
-
-                VStack(spacing: 1) {
-                    submenuRow(icon: "sparkles.rectangle.stack", title: "工作区场景与 KVM", badge: "\(coordinator.kvmPresets.count)", route: .scenesAndKVM(dev))
-                    submenuRow(icon: "display", title: "显示模式", badge: curModeLabel, route: .displayModes(dev))
-                    submenuRow(icon: "waveform.path", title: "刷新率", badge: String(format: "%.0fHz", dev.currentMode?.refreshRate ?? 60), route: .refreshRates(dev))
-                    submenuRow(icon: "swatchpalette", title: "色彩模式", badge: remapLabel, route: .colorModes(dev))
-                    submenuRow(icon: "play.rectangle.on.rectangle", title: "屏幕串流", route: .streaming(dev))
-                    submenuRow(icon: "pip", title: "画中画", route: .pip(dev))
-                    submenuRow(icon: "rotate.right", title: "屏幕旋转", badge: dev.rotation == 0 ? nil : "\(dev.rotation)°", route: .rotation(dev))
-                    submenuRow(icon: "slider.horizontal.below.rectangle", title: "图像调整与 3D LUT", route: .imageAdjustments(dev))
-                    submenuRow(icon: "slider.vertical.3", title: "设备控制与均衡器", route: .deviceAndEQ(dev))
-                    submenuRow(icon: "cable.connector.horizontal", title: "输入源", route: .inputSources(dev))
-                    submenuRow(icon: "paintpalette", title: "颜色描述文件", route: .colorProfiles(dev))
-                    submenuRow(icon: "shield.lefthalf.filled", title: "配置保护与管理", route: .protectionAndLayout(dev))
-                }
-                .padding(.vertical, 2)
-
-                VStack(spacing: 6) {
-                    let isHiDPI = dev.currentMode?.isHiDPI ?? false
-                    circularToggleRow(icon: "sparkles", title: "高分辨率 (HiDPI)", isActive: isHiDPI) {
-                        try? topology.selectMode(for: dev, hiDPI: !isHiDPI)
+            // 3. Expanded Details: Smooth Accordion Fold-Up Container!
+            CollapsibleFoldContainer(isExpanded: !isCollapsed) {
+                VStack(spacing: 8) {
+                    VStack(spacing: 1) {
+                        submenuRow(icon: "sparkles.rectangle.stack", title: "工作区场景与 KVM", badge: "\(coordinator.kvmPresets.count)", route: .scenesAndKVM(dev))
+                        submenuRow(icon: "display", title: "显示模式", badge: curModeLabel, route: .displayModes(dev))
+                        submenuRow(icon: "waveform.path", title: "刷新率", badge: String(format: "%.0fHz", dev.currentMode?.refreshRate ?? 60), route: .refreshRates(dev))
+                        submenuRow(icon: "swatchpalette", title: "色彩模式", badge: remapLabel, route: .colorModes(dev))
+                        submenuRow(icon: "play.rectangle.on.rectangle", title: "屏幕串流", route: .streaming(dev))
+                        submenuRow(icon: "pip", title: "画中画", route: .pip(dev))
+                        submenuRow(icon: "rotate.right", title: "屏幕旋转", badge: dev.rotation == 0 ? nil : "\(dev.rotation)°", route: .rotation(dev))
+                        submenuRow(icon: "slider.horizontal.below.rectangle", title: "图像调整与 3D LUT", route: .imageAdjustments(dev))
+                        submenuRow(icon: "slider.vertical.3", title: "设备控制与均衡器", route: .deviceAndEQ(dev))
+                        submenuRow(icon: "cable.connector.horizontal", title: "输入源", route: .inputSources(dev))
+                        submenuRow(icon: "paintpalette", title: "颜色描述文件", route: .colorProfiles(dev))
+                        submenuRow(icon: "shield.lefthalf.filled", title: "配置保护与管理", route: .protectionAndLayout(dev))
                     }
-                    circularToggleRow(icon: "m.circle", title: "设为主显示屏", isActive: dev.isMain) {
-                        if !dev.isMain { try? topology.setMain(for: dev) }
-                    }
-                    if dev.supportsHDR {
-                        circularToggleRow(icon: "square.3.layers.3d", title: "启用 HDR 模式", isActive: dev.isHDREnabled) {
-                            try? topology.setHDR(for: dev, enabled: !dev.isHDREnabled)
+
+                    VStack(spacing: 6) {
+                        let isHiDPI = dev.currentMode?.isHiDPI ?? false
+                        circularToggleRow(icon: "sparkles", title: "高分辨率 (HiDPI)", isActive: isHiDPI) {
+                            try? topology.selectMode(for: dev, hiDPI: !isHiDPI)
+                        }
+                        circularToggleRow(icon: "m.circle", title: "设为主显示屏", isActive: dev.isMain) {
+                            if !dev.isMain { try? topology.setMain(for: dev) }
+                        }
+                        if dev.supportsHDR {
+                            circularToggleRow(icon: "square.3.layers.3d", title: "启用 HDR 模式", isActive: dev.isHDREnabled) {
+                                try? topology.setHDR(for: dev, enabled: !dev.isHDREnabled)
+                            }
+                        }
+                        let isXDR = brightnessEngine.xdrUpscalingEnabledByUUID[dev.uuid] ?? false
+                        circularToggleRow(icon: "sun.max.trianglebadge.exclamationmark", title: "XDR 激发提亮", isActive: isXDR) {
+                            brightnessEngine.setXDRBrightnessUpscaling(for: dev, enabled: !isXDR)
                         }
                     }
-                    let isXDR = brightnessEngine.xdrUpscalingEnabledByUUID[dev.uuid] ?? false
-                    circularToggleRow(icon: "sun.max.trianglebadge.exclamationmark", title: "XDR 激发提亮", isActive: isXDR) {
-                        brightnessEngine.setXDRBrightnessUpscaling(for: dev, enabled: !isXDR)
-                    }
                 }
-                .padding(.top, 2)
+                .padding(.top, 10)
             }
 
-            // 4. Per-Display Expand / Collapse Capsule Pill Button (NEVER closes the panel!)
+            // 4. Per-Display Expand / Collapse Capsule Pill Button (Smoothly rotates chevron & glides with drawer!)
             CollapseChevronPillButton(isCompact: isCollapsed) {
-                withAnimation(.easeInOut(duration: 0.18)) {
+                withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                     coordinator.toggleDisplayCollapsedInMenu(dev.uuid)
                 }
                 coordinator.saveConfig()
             }
+            .padding(.top, 10)
         }
     }
 
@@ -306,7 +377,7 @@ public struct HeliosMenuBarPopoverView: View {
 
     // MARK: Smooth 120fps Sliders + Commit-on-Release Resolution Slider
 
-    private func slidersSection(for dev: DisplayDevice, isCompact: Bool) -> some View {
+    private func slidersSection(for dev: DisplayDevice, isExpanded: Bool) -> some View {
         let curB = brightnessEngine.readBrightness(for: dev)
         let customRange = coordinator.customNitsRangeByUUID[dev.uuid]
         let minNits = customRange?.first ?? dev.minNominalNits
@@ -328,7 +399,7 @@ public struct HeliosMenuBarPopoverView: View {
         }()
         let curModeIdx = uniqueWidthModes.firstIndex(where: { $0.width == dev.currentMode?.width }) ?? max(0, uniqueWidthModes.count / 2)
 
-        return VStack(spacing: 10) {
+        return VStack(spacing: 0) {
             // 1. Brightness (Coalesced async DDC for 0ms UI latency!)
             VStack(spacing: 4) {
                 HStack {
@@ -359,7 +430,6 @@ public struct HeliosMenuBarPopoverView: View {
                     range: 0.0...1.0,
                     leadingIcon: curB < 0.35 ? "sun.min.fill" : "sun.max.fill",
                     onLeadingIconTap: {
-                        // Quick toggle between dimmed (20%) and comfortable bright (80%)
                         let target = curB < 0.25 ? 0.80 : 0.15
                         brightnessEngine.setBrightness(
                             for: dev,
@@ -374,8 +444,8 @@ public struct HeliosMenuBarPopoverView: View {
                 )
             }
 
-            // 2. Volume (Shown when Expanded)
-            if !isCompact {
+            // 2. Volume (Smoothly folds up via CollapsibleFoldContainer when collapsing!)
+            CollapsibleFoldContainer(isExpanded: isExpanded) {
                 VStack(spacing: 4) {
                     HStack {
                         Text(audioSt.useDriverlessSoftwareTap ? "音量 (免驱软件)" : "音量 (硬件)")
@@ -400,6 +470,7 @@ public struct HeliosMenuBarPopoverView: View {
                         }
                     )
                 }
+                .padding(.top, 10)
             }
 
             // 3. Resolution Scale Slider (Live Preview during Drag -> Commits ONLY on Mouse Release!)
@@ -440,6 +511,7 @@ public struct HeliosMenuBarPopoverView: View {
                         }
                     )
                 }
+                .padding(.top, 10)
             }
         }
         .padding(.horizontal, 4)
@@ -876,9 +948,10 @@ private struct CollapseChevronPillButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: isCompact ? "chevron.down" : "chevron.up")
+            Image(systemName: "chevron.up")
                 .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.primary.opacity(0.75))
+                .rotationEffect(.degrees(isCompact ? 180 : 0))
                 .frame(width: 54, height: 20)
                 .background(
                     Capsule()
@@ -992,28 +1065,31 @@ private struct HoverRowButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - 2. Modern macOS Settings Window (Fig 3 Floating Sidebar + Active Pointer Device Strip + Complete Controls)
+// MARK: - 2. Helios Studio Window (Original Spatial Stage + Bento Inspector + 4-Pillar IA)
 
-public enum SettingsSidebarCategory: String, CaseIterable, Identifiable {
-    case displays = "显示器"
-    case groups = "显示组"
-    case app = "应用程序"
-    case menu = "菜单"
-    case keyboard = "键盘"
-    case colorAndDiag = "色彩与诊断"
-    case about = "关于"
+public enum StudioWorkspaceItem: String, CaseIterable, Identifiable {
+    case displayStudio = "屏幕工作台"
+    case virtualAndStreams = "虚拟屏与流媒体"
+    case scenesAndAutomation = "场景与自动化"
+    case hardwareLab = "硬件实验室"
 
     public var id: String { rawValue }
 
     var symbolName: String {
         switch self {
-        case .displays: return "display.2"
-        case .groups: return "rectangle.3.group"
-        case .app: return "switch.2"
-        case .menu: return "menucard"
-        case .keyboard: return "keyboard"
-        case .colorAndDiag: return "camera.filters"
-        case .about: return "tag"
+        case .displayStudio: return "sparkles.tv"
+        case .virtualAndStreams: return "pip.enter"
+        case .scenesAndAutomation: return "bolt.horizontal.circle"
+        case .hardwareLab: return "waveform.path.ecg.rectangle"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .displayStudio: return "空间排布 · 缩放 · 色彩 · 硬件控制"
+        case .virtualAndStreams: return "无头虚拟屏 · 画中画 · 竖屏随航"
+        case .scenesAndAutomation: return "一键 KVM · 跨屏同步 · 脚本钩子"
+        case .hardwareLab: return "EDID / DPCD / DSC 报文 · 终端"
         }
     }
 }
@@ -1027,19 +1103,20 @@ public struct HeliosDashboardWindowView: View {
     @ObservedObject var osdManager: OSDAndMediaKeysManager
     @ObservedObject var audioManager: SoftwareAudioManager
     @ObservedObject var brightnessEngine: BrightnessAndAppleEngine
+    @ObservedObject var colorManager: ColorAndFilterManager
     @ObservedObject var logger = ConsoleLogger.shared
 
-    @State private var selectedCategory: SettingsSidebarCategory = .displays
-    @State private var selectedDeviceTab: String = ""
-    @State private var showMoreInfoSheet: Bool = false
-    @State private var showNitsRangeEditor: Bool = false
-    @State private var showAdvancedDrawer: Bool = false
+    @State private var activeWorkspace: StudioWorkspaceItem = .displayStudio
+    @State private var selectedDisplayUUID: String = ""
+    @State private var showAllModesSheet: Bool = false
+    @State private var showNitsPopover: Bool = false
 
     @State private var newPresetName: String = ""
     @State private var newHookCommand: String = ""
     @State private var newHookEvent: DisplayLifecycleEvent = .onConnect
 
-    @State private var diagnosticOutput: String = "点击上方按钮查看 EDID / DPCD / DSC / CEC 报告..."
+    @State private var selectedLabReportKind: Int = 0
+    @State private var diagnosticOutput: String = ""
     @State private var cliCommandInput: String = "get -identifiers"
     @State private var lutStatusMessage: String = ""
     @State private var retouchSaturation: Double = 1.0
@@ -1047,8 +1124,9 @@ public struct HeliosDashboardWindowView: View {
     @State private var retouchGamma: Double = 1.0
     @State private var retouchKelvin: Double = 6500
     @State private var sharpenAmount: Double = 0.0
+    @State private var dragOffsetsByUUID: [String: CGSize] = [:]
 
-    public init(coordinator: HeliosCoordinator) {
+    public init(coordinator: HeliosCoordinator, initialWorkspace: StudioWorkspaceItem = .displayStudio) {
         self.coordinator = coordinator
         self.topology = coordinator.topology
         self.layoutEngine = coordinator.layoutEngine
@@ -1057,943 +1135,1540 @@ public struct HeliosDashboardWindowView: View {
         self.osdManager = coordinator.osdManager
         self.audioManager = coordinator.audioManager
         self.brightnessEngine = coordinator.brightnessEngine
+        self.colorManager = coordinator.colorManager
+        self._activeWorkspace = State(initialValue: initialWorkspace)
     }
 
-    private var selectedDevice: DisplayDevice? {
-        topology.resolveDisplay(uuid: selectedDeviceTab)
+    private var activeDevice: DisplayDevice? {
+        topology.resolveDisplay(uuid: selectedDisplayUUID)
+            ?? topology.displays.first(where: \.isMain)
             ?? topology.displays.first(where: \.isOnline)
             ?? topology.displays.first
     }
 
     public var body: some View {
         HStack(spacing: 0) {
-            floatingSidebar
-                .padding(.leading, 12)
-                .padding(.vertical, 12)
+            studioSidebar
 
-            VStack(spacing: 0) {
-                switch selectedCategory {
-                case .displays:
-                    displaysCategoryPane
-                case .groups:
-                    groupsCategoryPane
-                case .app:
-                    appAndKVMCategoryPane
-                case .menu:
-                    menuSettingsCategoryPane
-                case .keyboard:
-                    keyboardAndOSDCategoryPane
-                case .colorAndDiag:
-                    colorAndDiagnosticsCategoryPane
-                case .about:
-                    aboutCategoryPane
+            Divider()
+
+            ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                    .ignoresSafeArea()
+
+                switch activeWorkspace {
+                case .displayStudio:
+                    displayStudioPane
+                case .virtualAndStreams:
+                    virtualAndStreamsPane
+                case .scenesAndAutomation:
+                    scenesAndAutomationPane
+                case .hardwareLab:
+                    hardwareLabPane
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
-            if selectedDeviceTab.isEmpty {
-                selectedDeviceTab = topology.displays.first(where: \.isOnline)?.uuid
-                    ?? topology.displays.first?.uuid
-                    ?? "OVERVIEW"
+            if selectedDisplayUUID.isEmpty, let initial = activeDevice {
+                selectedDisplayUUID = initial.uuid
             }
+            refreshLabReport()
+        }
+        .onChange(of: selectedDisplayUUID) { _, _ in
+            refreshLabReport()
         }
     }
 
-    private var floatingSidebar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Spacer().frame(height: 30)
+    // MARK: - Unified Studio Sidebar (Brand Header + Direct Device List + 4 Task Pillars)
 
-            ForEach(SettingsSidebarCategory.allCases) { cat in
-                let isSelected = (selectedCategory == cat)
-                Button {
-                    selectedCategory = cat
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: cat.symbolName)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.blue)
-                            .frame(width: 22)
-                        Text(cat.rawValue)
-                            .font(.system(size: 13.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9)
-                            .fill(isSelected ? Color.primary.opacity(0.09) : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 9))
+    private var studioSidebar: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            // Space for macOS window traffic lights
+            Spacer().frame(height: 18)
+
+            // Helios Brand Identity Card
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.orange, Color(red: 0.95, green: 0.35, blue: 0.15)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 34, height: 34)
+                        .shadow(color: Color.orange.opacity(0.35), radius: 6, y: 2)
+
+                    Image(systemName: "sun.max.fill")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(.white)
                 }
-                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Helios Studio")
+                        .font(.system(size: 14.5, weight: .bold, design: .rounded))
+                    Text("\(topology.displays.filter(\.isOnline).count) 台点亮 · 共 \(topology.displays.count) 台设备")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 8)
+
+            // Section 1: 4 Core Workspaces
+            VStack(alignment: .leading, spacing: 4) {
+                Text("工作空间")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 2)
+
+                ForEach(StudioWorkspaceItem.allCases) { item in
+                    let isSelected = (activeWorkspace == item)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            activeWorkspace = item
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: item.symbolName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color.orange : Color.secondary)
+                                .frame(width: 22)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.rawValue)
+                                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                                    .foregroundStyle(.primary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(isSelected ? Color.orange.opacity(0.14) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(isSelected ? Color.orange.opacity(0.28) : Color.clear, lineWidth: 0.8)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // Section 2: Direct Connected Hardware & Virtual Displays List (1-click jump from anywhere!)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("物理与虚拟屏幕")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Button {
+                        topology.refresh()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("刷新显示器拓扑")
+                }
+                .padding(.horizontal, 10)
+
+                ForEach(topology.displays) { dev in
+                    let isFocused = (activeDevice?.uuid == dev.uuid)
+                    Button {
+                        selectedDisplayUUID = dev.uuid
+                        if activeWorkspace != .displayStudio && activeWorkspace != .hardwareLab {
+                            activeWorkspace = .displayStudio
+                        }
+                    } label: {
+                        HStack(spacing: 9) {
+                            Circle()
+                                .fill(dev.isOnline ? Color.green : Color.secondary.opacity(0.45))
+                                .frame(width: 7, height: 7)
+
+                            Image(systemName: dev.kind == .builtIn ? "laptopcomputer" : (dev.kind == .virtualScreen ? "rectangle.dashed" : "display"))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(isFocused ? .primary : .secondary)
+                                .frame(width: 16)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    Text(dev.name)
+                                        .font(.system(size: 12.5, weight: isFocused ? .semibold : .regular))
+                                        .lineLimit(1)
+                                    if dev.isMain {
+                                        Text("主")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .foregroundStyle(.orange)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 0.5)
+                                            .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+                                    }
+                                }
+                                Text(verbatim: dev.isOnline ? (dev.currentMode.map { "\($0.width)×\($0.height) · \(Int($0.refreshRate))Hz" } ?? "在线") : "已息屏待命")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isFocused ? Color.primary.opacity(0.07) : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             Spacer()
 
-            VStack(spacing: 10) {
-                HStack {
-                    Text("显示帮助")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { coordinator.showInlineHelp },
-                        set: { coordinator.showInlineHelp = $0; coordinator.saveConfig() }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                }
-                .padding(.horizontal, 12)
-
-                Divider()
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Button {
-                        selectedCategory = .menu
-                    } label: {
-                        Label("应用程序菜单设置", systemImage: "arrow.right.circle")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.blue)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        selectedCategory = .colorAndDiag
-                        diagnosticOutput = HeliosCommandRouter.helpText
-                    } label: {
-                        Label("CLI 与自动化指南", systemImage: "book")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.blue)
-                    }
-                    .buttonStyle(.plain)
-
+            // Quick Global Emergency Bar at Bottom of Sidebar
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    topology.connectAllDisplays()
+                } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "globe").foregroundStyle(.blue)
-                        Text("简体中文").foregroundStyle(.secondary)
+                        Image(systemName: "sun.max.trianglebadge.exclamationmark")
+                        Text("一键点亮全部屏幕")
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
                     }
-                    .font(.system(size: 12))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
+                .buttonStyle(.plain)
+
+                HStack {
+                    Text(verbatim: "API :\(coordinator.httpPort)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                    Spacer()
+                    Text("v1.0 Native")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 6)
             }
         }
-        .padding(10)
-        .frame(width: 206)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8))
-        .shadow(color: .black.opacity(0.06), radius: 8, y: 2)
+        .padding(14)
+        .frame(width: 224)
+        .background(.ultraThinMaterial)
     }
 
-    // MARK: Category 1 — 显示器 (With Active Upward Pointer Triangle on Selected Device Tab!)
+    // MARK: - Pillar 1: 屏幕工作台 (Spatial Desk Stage + 2x2 Bento Inspector)
 
-    private var displaysCategoryPane: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 24) {
-                deviceStripTab(id: "OVERVIEW", title: "概览", icon: "list.bullet", isOverview: true, isOnline: true)
+    private var displayStudioPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. Spatial Multi-Display Desk Stage
+                spatialDeskStage
 
-                Rectangle()
-                    .fill(Color.primary.opacity(0.10))
-                    .frame(width: 1, height: 48)
-                    .padding(.bottom, 10)
+                // 2. Selected Display Bento Inspector
+                if let dev = activeDevice {
+                    selectedDisplayInspectorHeader(for: dev)
 
-                ForEach(topology.displays) { dev in
-                    deviceStripTab(
-                        id: dev.uuid,
-                        title: dev.name,
-                        icon: dev.kind == .builtIn ? "laptopcomputer" : (dev.kind == .virtualScreen ? "rectangle.dashed" : "display"),
-                        isOverview: false,
-                        isOnline: dev.isOnline
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 18)
-            .background(Color.primary.opacity(0.035))
-            .overlay(alignment: .bottom) {
-                Divider()
-            }
-
-            ScrollView {
-                if selectedDeviceTab == "OVERVIEW" {
-                    displaysOverviewContent
-                        .padding(24)
-                } else if let dev = selectedDevice {
-                    singleDisplayDetailContent(for: dev)
-                        .padding(24)
-                }
-            }
-        }
-    }
-
-    private func deviceStripTab(id: String, title: String, icon: String, isOverview: Bool, isOnline: Bool) -> some View {
-        let isSelected = (selectedDeviceTab == id)
-        return Button {
-            selectedDeviceTab = id
-        } label: {
-            VStack(spacing: 6) {
-                ZStack(alignment: .bottomTrailing) {
-                    if isOverview {
-                        Circle()
-                            .fill(isSelected ? Color.blue.opacity(0.18) : Color.primary.opacity(0.08))
-                            .frame(width: 42, height: 42)
-                            .overlay(
-                                Image(systemName: icon)
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(isSelected ? Color.blue : Color.secondary)
-                            )
+                    if !dev.isOnline {
+                        offlineInspectorCallout(for: dev)
                     } else {
-                        Image(systemName: icon)
-                            .font(.system(size: 34, weight: .regular))
-                            .foregroundStyle(isSelected ? Color.blue : (isOnline ? Color.primary.opacity(0.75) : Color.secondary.opacity(0.65)))
-                            .frame(width: 48, height: 42)
+                        // Clean 2-Column Bento Grid: All display controls visible at a glance without hunting tabs!
+                        HStack(alignment: .top, spacing: 16) {
+                            VStack(spacing: 16) {
+                                luminanceAndEyeCareBento(for: dev)
+                                hardwareInputAndAudioBento(for: dev)
+                            }
+                            .frame(maxWidth: .infinity)
 
-                        if !isOnline {
-                            Image(systemName: "power.circle.fill")
-                                .font(.system(size: 15))
-                                .foregroundStyle(.white, Color.secondary)
-                                .offset(x: 2, y: 2)
+                            VStack(spacing: 16) {
+                                scalingAndRefreshBento(for: dev)
+                                colorAndFramebufferBento(for: dev)
+                            }
+                            .frame(maxWidth: .infinity)
                         }
                     }
                 }
-
-                Text(title)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-
-                // Upward pointer indicator matching Fig 3!
-                TriangleUpShape()
-                    .fill(isSelected ? Color(nsColor: .windowBackgroundColor) : Color.clear)
-                    .frame(width: 14, height: 7)
-                    .padding(.top, 2)
             }
-            .padding(.horizontal, 10)
-            .contentShape(Rectangle())
+            .padding(22)
+        }
+    }
+
+    // Visual Spatial Desk Stage (Proportional Monitors + Drag Arrangement + Quick Topology Bar)
+    private var spatialDeskStage: some View {
+        VStack(spacing: 0) {
+            // Stage Toolbar
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.grid.3x3.topleft.filled")
+                        .foregroundStyle(.orange)
+                    Text("空间桌面拓扑")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("点击屏幕切换检视 · 双屏在线时可直接拖拽调整物理相对位置")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+
+                HStack(spacing: 8) {
+                    StagePillButton(icon: "display", title: "仅留主屏 (开盖息屏)") {
+                        try? topology.disconnectAllButMain()
+                    }
+                    StagePillButton(icon: "rectangle.split.2x1", title: "全亮扩展") {
+                        topology.connectAllDisplays()
+                    }
+                    if topology.displays.filter(\.isOnline).count >= 2 {
+                        StagePillButton(icon: "arrow.left.arrow.right", title: "左右互换") {
+                            try? layoutEngine.swapIdenticalDisplays(topology: topology)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 11)
+            .background(Color.primary.opacity(0.03))
+
+            Divider()
+
+            // Visual Canvas
+            GeometryReader { geo in
+                let online = topology.displays.filter(\.isOnline)
+                let offline = topology.displays.filter { !$0.isOnline }
+
+                ZStack {
+                    // Subtle dot-grid studio backdrop
+                    Canvas { ctx, size in
+                        let step: CGFloat = 20
+                        let dotColor = Color.primary.opacity(0.07)
+                        var x: CGFloat = 14
+                        while x < size.width {
+                            var y: CGFloat = 14
+                            while y < size.height {
+                                ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 2, height: 2)), with: .color(dotColor))
+                                y += step
+                            }
+                            x += step
+                        }
+                    }
+
+                    // Online Displays Positioned Proportionally around Center
+                    let unionBounds: CGRect = online.reduce(.null) { acc, d in
+                        let b = d.bounds.width > 0 ? d.bounds : CGRect(x: 0, y: 0, width: 1920, height: 1080)
+                        return acc.union(b)
+                    }
+                    let safeUnion = unionBounds.isNull || unionBounds.width == 0
+                        ? CGRect(x: 0, y: 0, width: 1920, height: 1200)
+                        : unionBounds
+                    let availW = max(200, geo.size.width - (offline.isEmpty ? 80 : 220))
+                    let availH = max(120, geo.size.height - 36)
+                    let scale = min(0.085, min(availW / max(1, safeUnion.width), availH / max(1, safeUnion.height)))
+                    let centerAreaW = offline.isEmpty ? geo.size.width : (geo.size.width - 170)
+
+                    ForEach(online) { dev in
+                        let b = dev.bounds.width > 0 ? dev.bounds : CGRect(x: 0, y: 0, width: 1920, height: 1080)
+                        let cardW = max(120, b.width * scale)
+                        let cardH = max(78, b.height * scale)
+                        let relX = (b.midX - safeUnion.midX) * scale
+                        let relY = (b.midY - safeUnion.midY) * scale
+                        let dragDelta = dragOffsetsByUUID[dev.uuid] ?? .zero
+                        let isSelected = (activeDevice?.uuid == dev.uuid)
+
+                        stageMonitorTile(for: dev, width: cardW, height: cardH, isSelected: isSelected)
+                            .position(
+                                x: centerAreaW * 0.5 + relX + dragDelta.width,
+                                y: geo.size.height * 0.5 + relY + dragDelta.height
+                            )
+                            .gesture(
+                                DragGesture()
+                                    .onChanged { g in
+                                        guard online.count >= 2 else { return }
+                                        dragOffsetsByUUID[dev.uuid] = g.translation
+                                    }
+                                    .onEnded { g in
+                                        dragOffsetsByUUID.removeValue(forKey: dev.uuid)
+                                        guard online.count >= 2, hypot(g.translation.width, g.translation.height) > 8 else { return }
+                                        let newOrigin = layoutEngine.snapPointToGrid(CGPoint(
+                                            x: b.origin.x + g.translation.width / scale,
+                                            y: b.origin.y + g.translation.height / scale
+                                        ))
+                                        try? topology.backend.setDisplayOrigin(displayID: dev.displayID, origin: newOrigin)
+                                        topology.refresh()
+                                    }
+                            )
+                    }
+
+                    // Docked Tray on the Right for Soft-Disconnected Standby Screens (e.g. 内建显示屏)
+                    if !offline.isEmpty {
+                        VStack(alignment: .trailing, spacing: 8) {
+                            Text("息屏待命槽")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                            ForEach(offline) { offDev in
+                                let isSelected = (activeDevice?.uuid == offDev.uuid)
+                                Button {
+                                    selectedDisplayUUID = offDev.uuid
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: offDev.kind == .builtIn ? "laptopcomputer.slash" : "display")
+                                                .font(.system(size: 13))
+                                                .foregroundStyle(.orange)
+                                            Text(offDev.name)
+                                                .font(.system(size: 12, weight: .semibold))
+                                                .lineLimit(1)
+                                        }
+                                        HStack {
+                                            Text("已断开")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.secondary)
+                                            Spacer()
+                                            Button("点亮") {
+                                                try? topology.setConnected(selector: offDev.uuid, connected: true)
+                                            }
+                                            .font(.system(size: 10, weight: .bold))
+                                            .buttonStyle(.borderedProminent)
+                                            .tint(.orange)
+                                            .controlSize(.mini)
+                                        }
+                                    }
+                                    .padding(10)
+                                    .frame(width: 146)
+                                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.95), in: RoundedRectangle(cornerRadius: 11))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 11)
+                                            .strokeBorder(isSelected ? Color.orange : Color.primary.opacity(0.12), lineWidth: isSelected ? 2 : 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                        .padding(.trailing, 16)
+                    }
+                }
+            }
+            .frame(height: 188)
+        }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+    }
+
+    private func stageMonitorTile(for dev: DisplayDevice, width: CGFloat, height: CGFloat, isSelected: Bool) -> some View {
+        Button {
+            selectedDisplayUUID = dev.uuid
+        } label: {
+            VStack(spacing: 4) {
+                HStack(spacing: 5) {
+                    Image(systemName: dev.kind == .builtIn ? "laptopcomputer" : "display")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(dev.name)
+                        .font(.system(size: 12, weight: .bold))
+                        .lineLimit(1)
+                    if dev.isMain {
+                        Text("主屏")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.24), in: Capsule())
+                    }
+                }
+                if let m = dev.currentMode {
+                    Text(verbatim: "\(m.width) × \(m.height) · \(Int(m.refreshRate))Hz")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .opacity(0.9)
+                }
+                Text("\(Int(brightnessEngine.currentBrightnessInNits(for: dev).rounded())) nits")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .opacity(0.78)
+            }
+            .foregroundStyle(.white)
+            .frame(width: width, height: height)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: isSelected
+                                ? [Color(red: 0.16, green: 0.44, blue: 0.92), Color(red: 0.12, green: 0.28, blue: 0.68)]
+                                : [Color(red: 0.24, green: 0.27, blue: 0.34), Color(red: 0.16, green: 0.18, blue: 0.23)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(isSelected ? Color.orange : Color.white.opacity(0.25), lineWidth: isSelected ? 2.2 : 1)
+            )
+            .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
         }
         .buttonStyle(.plain)
     }
 
-    private var displaysOverviewContent: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            SettingsSectionCard(title: "全局连接管理") {
-                SettingsToggleRow(
-                    title: "接入外部显示器时自动断开内建屏幕 (自动开盖息屏)",
-                    subtitle: "检测到活跃外接显示器时自动软断开内置屏；拔掉外接屏后 100% 自动恢复点亮内置屏。",
-                    showHelp: coordinator.showInlineHelp,
-                    isOn: $topology.autoDisconnectBuiltInOnExternal
-                )
-                Divider()
+    // Selected Display Action Header Bar
+    private func selectedDisplayInspectorHeader(for dev: DisplayDevice) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: dev.kind == .builtIn ? "laptopcomputer" : "display")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.orange)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(dev.name)
+                        .font(.system(size: 18, weight: .bold))
+                    Text("DisplayID #\(dev.displayID)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+            }
+
+            Spacer()
+
+            if dev.isOnline {
+                Button {
+                    coordinator.flashVisualIdentification(for: dev)
+                } label: {
+                    Label("闪烁定位", systemImage: "viewfinder")
+                }
+                .controlSize(.small)
+
+                if !dev.isMain {
+                    Button {
+                        try? topology.setMain(for: dev)
+                    } label: {
+                        Label("设为主屏", systemImage: "star")
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            if !dev.isOnline || topology.canSafelyDisconnect(dev) {
+                Button {
+                    try? topology.setConnected(selector: dev.uuid, connected: !dev.isOnline)
+                } label: {
+                    Label(dev.isOnline ? "软断开息屏" : "重新点亮屏幕", systemImage: dev.isOnline ? "moon.zzz.fill" : "bolt.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(dev.isOnline ? .secondary : .orange)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func offlineInspectorCallout(for dev: DisplayDevice) -> some View {
+        HStack(spacing: 16) {
+            Image(systemName: "laptopcomputer.slash")
+                .font(.system(size: 32))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("「\(dev.name)」当前处于开盖息屏（软断开）状态")
+                    .font(.headline)
+                Text("此时 macOS WindowServer 已完全释放该屏幕合成缓冲，鼠标不会滑入黑屏区域，而自带键盘、触控板与 Touch ID 保持工作。点击右上角「重新点亮屏幕」即可随时恢复双屏。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(20)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.orange.opacity(0.3), lineWidth: 1))
+    }
+
+    // Bento 1: Luminance, XDR, HDR & Eye Care
+    private func luminanceAndEyeCareBento(for dev: DisplayDevice) -> some View {
+        let curB = brightnessEngine.readBrightness(for: dev)
+        let curNits = Int(brightnessEngine.currentBrightnessInNits(for: dev).rounded())
+        let isXDR = brightnessEngine.xdrUpscalingEnabledByUUID[dev.uuid] ?? false
+
+        return BentoCard(icon: "sun.max.fill", accent: .orange, title: "亮度、HDR 与护眼感知") {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Button("恢复点亮所有屏幕") { topology.connectAllDisplays() }
-                    Button("仅保留主屏幕 (其余软断开)") { try? topology.disconnectAllButMain() }
-                    Button("互换同型号双屏左右位置") { try? layoutEngine.swapIdenticalDisplays(topology: topology) }
+                    Text("组合亮度控制")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Text(verbatim: "\(Int((curB * 100).rounded()))% · 约 \(curNits) nits")
+                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.orange)
                 }
-                .padding(.top, 4)
-            }
 
-            SettingsSectionCard(title: "虚拟屏幕 (CGVirtualDisplay) 与远程/2K 镜像 HiDPI") {
-                HStack(spacing: 10) {
-                    Button("新建 16:9 4K HiDPI 虚拟屏") {
-                        let v = VirtualScreenDefinition(name: "Helios 4K Virtual", aspectWidth: 16, aspectHeight: 9, hiDPI: true)
-                        _ = try? virtualManager.createVirtualScreen(v, connectImmediately: true)
-                        topology.refresh()
-                    }
-                    Button("新建 3:2 MateView 比例虚拟屏") {
-                        let v = VirtualScreenDefinition(
-                            name: "Helios 3:2 Virtual",
-                            aspectWidth: 3,
-                            aspectHeight: 2,
-                            hiDPI: true,
-                            useCustomResolutionList: true,
-                            customResolutions: ["3840x2560", "1920x1280"]
-                        )
-                        _ = try? virtualManager.createVirtualScreen(v, connectImmediately: true)
-                        topology.refresh()
-                    }
-                    if !virtualManager.definitions.isEmpty {
-                        Button("销毁全部虚拟屏幕") { virtualManager.discardAll(topology: topology) }
-                    }
-                }
-                ForEach(virtualManager.definitions) { vdef in
-                    Divider()
-                    HStack {
-                        Text(vdef.name).font(.subheadline.weight(.medium))
-                        Spacer()
-                        Button(vdef.isConnected ? "断开" : "连接") {
-                            try? virtualManager.setVirtualScreenConnected(id: vdef.id, connected: !vdef.isConnected, topology: topology)
+                Slider(
+                    value: Binding(
+                        get: { curB },
+                        set: {
+                            brightnessEngine.setBrightness(
+                                for: dev,
+                                value: $0,
+                                ddc: coordinator.ddc,
+                                colorManager: colorManager,
+                                groupEngine: groupEngine,
+                                topology: topology,
+                                asyncHardware: true
+                            )
                         }
-                        Button("销毁") { virtualManager.discardVirtualScreen(id: vdef.id, topology: topology) }
-                    }
-                }
-            }
+                    ),
+                    in: 0.0...1.0
+                )
+                .tint(.orange)
 
-            SettingsSectionCard(title: "实时画面串流、画中画与竖屏 iPad 随航") {
-                HStack(spacing: 10) {
-                    Button("启动主屏幕悬浮画中画") {
-                        Task {
-                            let cfg = StreamSessionConfig(specifierID: 1, title: "Helios 画中画", sourceKind: .display, sourceDisplayID: CGMainDisplayID())
-                            try? await coordinator.streamManager.startStream(cfg)
+                // Quick Brightness Preset Chips + Custom Nits Range Popover
+                HStack(spacing: 6) {
+                    ForEach([("20%", 0.20), ("55%", 0.55), ("85%", 0.85), ("100%", 1.0)], id: \.0) { label, val in
+                        Button(label) {
+                            brightnessEngine.setBrightness(for: dev, value: val, ddc: coordinator.ddc, colorManager: colorManager, groupEngine: groupEngine, topology: topology, asyncHardware: true)
                         }
+                        .font(.system(size: 11, design: .monospaced))
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .fixedSize()
                     }
-                    Button("启动提词器水平翻转流") {
-                        Task {
-                            let cfg = StreamSessionConfig(specifierID: 2, title: "提词器镜像", sourceKind: .display, sourceDisplayID: CGMainDisplayID(), flipHorizontal: true)
-                            try? await coordinator.streamManager.startStream(cfg)
+                    Spacer()
+                    Button("标定 Nits") { showNitsPopover.toggle() }
+                        .font(.system(size: 11))
+                        .controlSize(.small)
+                        .popover(isPresented: $showNitsPopover) {
+                            let curRange = coordinator.customNitsRangeByUUID[dev.uuid] ?? [dev.minNominalNits, dev.maxNominalNits]
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("物理尼特范围标定").font(.headline)
+                                Text("最小亮度: \(Int(curRange[0])) nits")
+                                Slider(value: Binding(get: { curRange[0] }, set: { coordinator.customNitsRangeByUUID[dev.uuid] = [$0, curRange[1]]; coordinator.saveConfig() }), in: 1...80)
+                                Text("峰值亮度: \(Int(curRange[1])) nits")
+                                Slider(value: Binding(get: { curRange[1] }, set: { coordinator.customNitsRangeByUUID[dev.uuid] = [curRange[0], $0]; coordinator.saveConfig() }), in: 200...2000)
+                            }
+                            .padding(14)
+                            .frame(width: 240)
                         }
+                }
+
+                Divider()
+
+                // Action Grid Tiles: HDR, XDR, Night Shift, True Tone
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    BentoToggleTile(
+                        icon: "sun.max.trianglebadge.exclamationmark",
+                        title: "XDR 激发提亮",
+                        subtitle: isXDR ? "EDR 已激活" : "解锁峰值尼特",
+                        isOn: isXDR
+                    ) {
+                        brightnessEngine.setXDRBrightnessUpscaling(for: dev, enabled: !isXDR)
                     }
-                    Button("一键构建竖屏随航虚拟屏") {
-                        Task {
-                            _ = try? await coordinator.streamManager.setupPortraitSidecarWorkflow(virtualManager: virtualManager)
-                            topology.refresh()
-                        }
+
+                    BentoToggleTile(
+                        icon: "square.3.layers.3d",
+                        title: "HDR 高动态",
+                        subtitle: dev.supportsHDR ? (dev.isHDREnabled ? "HDR10 开启" : "当前 SDR") : "硬件不支持",
+                        isOn: dev.isHDREnabled
+                    ) {
+                        if dev.supportsHDR { try? topology.setHDR(for: dev, enabled: !dev.isHDREnabled) }
                     }
-                    Button("关闭所有串流") { coordinator.streamManager.stopAllStreams() }
+
+                    BentoToggleTile(
+                        icon: "moon.stars.fill",
+                        title: "系统夜览",
+                        subtitle: brightnessEngine.nightShiftEnabled ? "暖色护眼中" : "已关闭",
+                        isOn: brightnessEngine.nightShiftEnabled
+                    ) {
+                        brightnessEngine.setNightShift(enabled: !brightnessEngine.nightShiftEnabled)
+                    }
+
+                    BentoToggleTile(
+                        icon: "circle.lefthalf.filled",
+                        title: "深色外观",
+                        subtitle: brightnessEngine.darkModeEnabled ? "Dark Mode" : "Light Mode",
+                        isOn: brightnessEngine.darkModeEnabled
+                    ) {
+                        brightnessEngine.setDarkMode(enabled: !brightnessEngine.darkModeEnabled)
+                    }
                 }
             }
         }
     }
 
-    private func singleDisplayDetailContent(for dev: DisplayDevice) -> some View {
-        let typeText: String = {
-            switch dev.kind {
-            case .builtIn: return "Apple 内建显示屏"
-            case .external: return "第三方外部显示器"
-            case .virtualScreen: return "Helios 软件虚拟屏幕"
-            case .sidecar: return "Apple iPad 随航显示屏"
+    // Bento 2: Visual Scaling Tiles, Refresh Rate, Rotation & Config Lock
+    private func scalingAndRefreshBento(for dev: DisplayDevice) -> some View {
+        let hidpiModes: [DisplayModeItem] = {
+            var map: [Int: DisplayModeItem] = [:]
+            for m in dev.availableModes where m.isHiDPI {
+                if let old = map[m.width] {
+                    if m.refreshRate > old.refreshRate { map[m.width] = m }
+                } else {
+                    map[m.width] = m
+                }
             }
+            return map.values.sorted { $0.width < $1.width }
         }()
+        // Pick up to 5 representative scale tiers (like macOS Displays visual cards!)
+        let tiers: [DisplayModeItem] = {
+            guard hidpiModes.count > 5 else { return hidpiModes }
+            let indices = [0, hidpiModes.count / 4, hidpiModes.count / 2, (hidpiModes.count * 3) / 4, hidpiModes.count - 1]
+            var unique: [DisplayModeItem] = []
+            for i in indices where !unique.contains(hidpiModes[i]) { unique.append(hidpiModes[i]) }
+            return unique
+        }()
+        let isLocked = layoutEngine.protectionRules[dev.uuid]?.hasAnyProtection ?? false
 
-        return VStack(alignment: .leading, spacing: 20) {
-            // Offline Reconnect Callout Banner when inspecting a soft-disconnected display
-            if !dev.isOnline {
-                HStack(spacing: 12) {
-                    Image(systemName: "power.circle.fill")
-                        .font(.title2)
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("「\(dev.name)」当前处于软断开息屏状态")
-                            .font(.system(size: 13.5, weight: .semibold))
-                        Text("重新连接点亮后即可调整分辨率、刷新率与色彩配置。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+        return BentoCard(icon: "viewfinder.rectangular", accent: .blue, title: "HiDPI 缩放档位、刷新率与防掉锁") {
+            VStack(alignment: .leading, spacing: 12) {
+                if !tiers.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(tiers) { m in
+                            let selected = (m.width == dev.currentMode?.width && m.isHiDPI == dev.currentMode?.isHiDPI)
+                            Button {
+                                try? coordinator.changeDisplayModeWithUndo(for: dev, to: m)
+                            } label: {
+                                VStack(spacing: 3) {
+                                    Text("Aa")
+                                        .font(.system(size: max(11, min(18, 30000.0 / CGFloat(max(1000, m.width)))), weight: .bold, design: .rounded))
+                                    Text(verbatim: "\(m.width)")
+                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    Text(verbatim: "×\(m.height)")
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .fill(selected ? Color.blue.opacity(0.16) : Color.primary.opacity(0.04))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .strokeBorder(selected ? Color.blue : Color.primary.opacity(0.08), lineWidth: selected ? 1.6 : 0.8)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
-                    Spacer()
-                    Button("立即重新点亮") {
-                        try? topology.setConnected(selector: dev.uuid, connected: true)
-                    }
-                    .buttonStyle(.borderedProminent)
                 }
-                .padding(14)
-                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-            }
 
-            // Card 1: Basic Info + 视觉识别 + 更多信息...
-            SettingsSectionCard(title: nil) {
-                SettingsKeyValueRow(key: "显示器名称", value: dev.name)
-                Divider()
-                SettingsKeyValueRow(key: "显示器类型", value: typeText)
-                Divider()
                 HStack {
-                    Text("显示器状态").font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Text(dev.isOnline ? (dev.isMain ? "已连接 (主显示屏)" : "已连接") : "已断开连接")
-                        .font(.system(size: 13))
-                        .foregroundStyle(dev.isOnline ? Color.secondary : Color.orange)
-                    Toggle("", isOn: Binding(
-                        get: { dev.isOnline },
-                        set: { try? topology.setConnected(selector: dev.uuid, connected: $0) }
-                    ))
-                    .toggleStyle(.switch)
+                    Button("全部 \(dev.availableModes.count) 种原始模式...") {
+                        showAllModesSheet = true
+                    }
+                    .font(.system(size: 11.5))
                     .controlSize(.small)
-                    .labelsHidden()
-                    .disabled(dev.isOnline && !topology.canSafelyDisconnect(dev))
-                }
-                .padding(.vertical, 4)
-
-                HStack(spacing: 10) {
-                    Spacer()
-                    Button("视觉识别") {
-                        coordinator.flashVisualIdentification(for: dev)
-                    }
-                    .disabled(!dev.isOnline)
-
-                    Button("更多信息...") {
-                        diagnosticOutput = coordinator.diagnostics.generateEDIDReport(for: dev) + "\n\n" + coordinator.diagnostics.generateDPCDReport(for: dev)
-                        showMoreInfoSheet = true
-                    }
-                }
-                .padding(.top, 6)
-            }
-            .sheet(isPresented: $showMoreInfoSheet) {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("\(dev.name) — 硬件 EDID 与 DPCD 底层信息").font(.headline)
-                        Spacer()
-                        Button("关闭") { showMoreInfoSheet = false }
-                    }
-                    ScrollView {
-                        Text(diagnosticOutput)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(20)
-                .frame(width: 680, height: 460)
-            }
-
-            // Card 2: 通用设置
-            SettingsSectionCard(title: "通用设置") {
-                SettingsToggleRow(
-                    title: "显示在应用程序菜单中",
-                    subtitle: "决定此显示器是否在右上角应用程序菜单中显示。",
-                    showHelp: coordinator.showInlineHelp,
-                    isOn: Binding(
-                        get: { !coordinator.hiddenInMenuUUIDs.contains(dev.uuid) },
-                        set: { show in
-                            if show { coordinator.hiddenInMenuUUIDs.remove(dev.uuid) }
-                            else { coordinator.hiddenInMenuUUIDs.insert(dev.uuid) }
-                            coordinator.saveConfig()
-                        }
-                    )
-                )
-                Divider()
-                SettingsToggleRow(
-                    title: "键盘控制可调整此显示器",
-                    subtitle: "确定此显示器是否受键盘亮度与音量快捷键调整影响。",
-                    showHelp: coordinator.showInlineHelp,
-                    isOn: Binding(
-                        get: { !coordinator.keyboardDisabledUUIDs.contains(dev.uuid) },
-                        set: { allow in
-                            if allow { coordinator.keyboardDisabledUUIDs.remove(dev.uuid) }
-                            else { coordinator.keyboardDisabledUUIDs.insert(dev.uuid) }
-                            coordinator.saveConfig()
-                        }
-                    )
-                )
-                Divider()
-                SettingsToggleRow(
-                    title: "显示亮度尼特值",
-                    subtitle: "在 App OSD 和菜单亮度滑块中显示用于亮度控制的物理尼特亮度值。",
-                    showHelp: coordinator.showInlineHelp,
-                    isOn: Binding(
-                        get: { coordinator.showNitsInMenu },
-                        set: { coordinator.showNitsInMenu = $0; coordinator.saveConfig() }
-                    )
-                )
-
-                if showNitsRangeEditor {
-                    let curRange = coordinator.customNitsRangeByUUID[dev.uuid] ?? [dev.minNominalNits, dev.maxNominalNits]
-                    HStack(spacing: 12) {
-                        Text("最小 Nits: \(Int(curRange[0]))")
-                        Slider(value: Binding(
-                            get: { curRange[0] },
-                            set: { coordinator.customNitsRangeByUUID[dev.uuid] = [$0, curRange[1]]; coordinator.saveConfig() }
-                        ), in: 1...100)
-                        Text("峰值 Nits: \(Int(curRange[1]))")
-                        Slider(value: Binding(
-                            get: { curRange[1] },
-                            set: { coordinator.customNitsRangeByUUID[dev.uuid] = [curRange[0], $0]; coordinator.saveConfig() }
-                        ), in: 150...2000)
-                    }
-                    .font(.caption)
-                    .padding(.top, 4)
-                }
-
-                HStack {
-                    Spacer()
-                    Button(showNitsRangeEditor ? "收起亮度尼特范围" : "配置亮度尼特范围...") {
-                        showNitsRangeEditor.toggle()
-                    }
-                }
-                .padding(.top, 4)
-            }
-
-            // Card 3: Direct Resolution, Refresh Rate & Orientation Controls (When Online)
-            if dev.isOnline {
-                SettingsSectionCard(title: "分辨率、刷新率与旋转方向") {
-                    HStack {
-                        Text("当前显示模式").font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Menu {
-                            ForEach(dev.availableModes.prefix(35)) { m in
-                                Button {
-                                    try? coordinator.changeDisplayModeWithUndo(for: dev, to: m)
-                                } label: {
-                                    HStack {
-                                        Text(m.formattedLabel)
-                                        if m.modeNumber == dev.currentMode?.modeNumber { Image(systemName: "checkmark") }
+                    .sheet(isPresented: $showAllModesSheet) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("\(dev.name) — 全部分辨率与刷新率模式").font(.headline)
+                                Spacer()
+                                Button("完成") { showAllModesSheet = false }
+                            }
+                            List(dev.availableModes) { m in
+                                HStack {
+                                    Text(m.formattedLabel).font(.system(.body, design: .monospaced))
+                                    Spacer()
+                                    if m.modeNumber == dev.currentMode?.modeNumber {
+                                        Text("当前生效").foregroundStyle(.blue).font(.caption.bold())
+                                    } else {
+                                        Button("应用") {
+                                            try? coordinator.changeDisplayModeWithUndo(for: dev, to: m)
+                                        }
+                                        .controlSize(.small)
                                     }
                                 }
                             }
+                        }
+                        .padding(18)
+                        .frame(width: 520, height: 440)
+                    }
+
+                    Spacer()
+
+                    if dev.kind == .builtIn {
+                        Button("切换无刘海比例") {
+                            let curNotch = dev.currentMode?.hasNotchArea ?? true
+                            try? topology.selectMode(for: dev, notchEnabled: !curNotch)
+                        }
+                        .font(.system(size: 11.5))
+                        .controlSize(.small)
+                    }
+                }
+
+                Divider()
+
+                HStack {
+                    Text("屏幕旋转").font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Picker("", selection: Binding(
+                        get: { dev.rotation },
+                        set: { try? topology.setRotation(for: dev, degrees: $0) }
+                    )) {
+                        Text("0°").tag(0)
+                        Text("90°").tag(90)
+                        Text("180°").tag(180)
+                        Text("270°").tag(270)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 190)
+                }
+
+                BentoToggleTile(
+                    icon: isLocked ? "lock.shield.fill" : "lock.open.display",
+                    title: "防休眠唤醒掉高刷 / 防篡改锁定",
+                    subtitle: isLocked ? "已锁定当前分辨率、刷新率与主屏身份" : "点击锁定当前显示配置防止系统重置",
+                    isOn: isLocked
+                ) {
+                    layoutEngine.setProtectionAll(for: dev, enabled: !isLocked)
+                    coordinator.saveConfig()
+                }
+            }
+        }
+    }
+
+    // Bento 3: Hardware Input Source Switcher (DDC / CEC) & Driverless Audio 3-Band EQ
+    private func hardwareInputAndAudioBento(for dev: DisplayDevice) -> some View {
+        let audioSt = audioManager.state(for: dev.uuid)
+        return BentoCard(icon: "cable.connector.horizontal", accent: .purple, title: "输入源切换 (KVM) 与免驱数字音频") {
+            VStack(alignment: .leading, spacing: 12) {
+                if dev.kind == .external {
+                    Text("物理信号源一键盲切 (DDC VCP 0x60 / DP-AUX CEC)")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 6) {
+                        ForEach([("USB-C", UInt16(0x1B)), ("DP 1", UInt16(0x0F)), ("HDMI 1", UInt16(0x11)), ("HDMI 2", UInt16(0x12))], id: \.0) { label, code in
+                            Button {
+                                _ = coordinator.ddc.switchInputSource(displayID: dev.displayID, inputValue: code)
+                            } label: {
+                                Text(label)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Button("CEC 唤醒电视切至 Mac") {
+                            _ = coordinator.cec.sendCEC(displayID: dev.displayID, action: .activeSource(physicalAddressHi: 0x10, physicalAddressLo: 0x00))
+                        }
+                        .controlSize(.small)
+                        Button("CEC 电视待机") {
+                            _ = coordinator.cec.sendCEC(displayID: dev.displayID, action: .standby)
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Divider()
+                }
+
+                HStack {
+                    Text(audioSt.useDriverlessSoftwareTap ? "免驱软件音频 Tap 音量" : "显示器音箱音量")
+                        .font(.system(size: 12.5, weight: .medium))
+                    Spacer()
+                    Text(audioSt.isMuted ? "静音" : "\(Int((audioSt.volume * 100).rounded()))%")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        audioManager.setMuted(for: dev, muted: !audioSt.isMuted, ddc: coordinator.ddc, cec: coordinator.cec)
+                    } label: {
+                        Image(systemName: audioSt.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { audioSt.volume },
+                            set: { audioManager.setVolume(for: dev, volume: $0, ddc: coordinator.ddc, cec: coordinator.cec, asyncHardware: true) }
+                        ),
+                        in: 0.0...1.0
+                    )
+                }
+
+                // Compact 3-Band EQ Sliders
+                VStack(spacing: 4) {
+                    HStack {
+                        Text("低频 100Hz").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                        Slider(value: Binding(get: { audioSt.bassGainDB }, set: { audioManager.setEqualizer(for: dev, bassDB: $0, midDB: audioSt.midGainDB, trebleDB: audioSt.trebleGainDB) }), in: -12...12)
+                        Text(String(format: "%+.0fdB", audioSt.bassGainDB)).font(.system(size: 10.5, design: .monospaced)).frame(width: 38, alignment: .trailing)
+                    }
+                    HStack {
+                        Text("中频 1kHz").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                        Slider(value: Binding(get: { audioSt.midGainDB }, set: { audioManager.setEqualizer(for: dev, bassDB: audioSt.bassGainDB, midDB: $0, trebleDB: audioSt.trebleGainDB) }), in: -12...12)
+                        Text(String(format: "%+.0fdB", audioSt.midGainDB)).font(.system(size: 10.5, design: .monospaced)).frame(width: 38, alignment: .trailing)
+                    }
+                    HStack {
+                        Text("高频 8kHz").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 68, alignment: .leading)
+                        Slider(value: Binding(get: { audioSt.trebleGainDB }, set: { audioManager.setEqualizer(for: dev, bassDB: audioSt.bassGainDB, midDB: audioSt.midGainDB, trebleDB: $0) }), in: -12...12)
+                        Text(String(format: "%+.0fdB", audioSt.trebleGainDB)).font(.system(size: 10.5, design: .monospaced)).frame(width: 38, alignment: .trailing)
+                    }
+                }
+            }
+        }
+    }
+
+    // Bento 4: Framebuffer E-Ink / Dithering + Zero-Overhead ICC Color Retouch & .cube 3D LUT
+    private func colorAndFramebufferBento(for dev: DisplayDevice) -> some View {
+        let curRemap = colorManager.remapModeByUUID[dev.uuid] ?? .standard
+        let ditherOn = colorManager.isGPUDitheringEnabled(for: dev)
+
+        return BentoCard(icon: "camera.filters", accent: .pink, title: "色彩引擎、3D LUT 与电子墨水屏") {
+            VStack(alignment: .leading, spacing: 11) {
+                // Hardware Framebuffer Mode Pills
+                HStack(spacing: 6) {
+                    ForEach([
+                        ("全彩标准", FramebufferColorRemapMode.standard),
+                        ("墨水阅读", FramebufferColorRemapMode.grayscale),
+                        ("硬件反色", FramebufferColorRemapMode.inverted)
+                    ], id: \.0) { title, mode in
+                        let active = (curRemap == mode)
+                        Button {
+                            colorManager.setFramebufferRemap(for: dev, mode: mode)
                         } label: {
-                            Text(dev.currentMode?.formattedLabel ?? "选择分辨率")
-                                .font(.system(size: 12.5, design: .monospaced))
+                            Text(title)
+                                .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(active ? Color.pink.opacity(0.16) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(active ? Color.pink : Color.clear, lineWidth: 1.2))
                         }
-                        .frame(width: 280)
+                        .buttonStyle(.plain)
                     }
-                    Divider()
+
+                    Button {
+                        colorManager.setGPUDithering(for: dev, enabled: !ditherOn)
+                    } label: {
+                        Text(ditherOn ? "禁抖动" : "开抖动")
+                            .font(.system(size: 11.5, weight: !ditherOn ? .bold : .medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(!ditherOn ? Color.pink.opacity(0.16) : Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .help("切换 Apple Silicon GPU 时域像素抖动 (Temporal Dithering)")
+                }
+
+                Divider()
+
+                VStack(spacing: 5) {
+                    HStack { Text("饱和度").font(.system(size: 11)).frame(width: 52, alignment: .leading); Slider(value: $retouchSaturation, in: 0.0...2.0); Text(String(format: "%.2f", retouchSaturation)).font(.system(size: 10.5, design: .monospaced)).frame(width: 36) }
+                    HStack { Text("对比度").font(.system(size: 11)).frame(width: 52, alignment: .leading); Slider(value: $retouchContrast, in: 0.5...1.8); Text(String(format: "%.2f", retouchContrast)).font(.system(size: 10.5, design: .monospaced)).frame(width: 36) }
+                    HStack { Text("色温").font(.system(size: 11)).frame(width: 52, alignment: .leading); Slider(value: $retouchKelvin, in: 3200...9300); Text("\(Int(retouchKelvin))K").font(.system(size: 10.5, design: .monospaced)).frame(width: 42) }
                     HStack {
-                        Text("屏幕旋转").font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Picker("", selection: Binding(
-                            get: { dev.rotation },
-                            set: { try? topology.setRotation(for: dev, degrees: $0) }
-                        )) {
-                            Text("0° 标准").tag(0)
-                            Text("90°").tag(90)
-                            Text("180°").tag(180)
-                            Text("270°").tag(270)
+                        Text("锐化").font(.system(size: 11)).frame(width: 52, alignment: .leading)
+                        Slider(value: Binding(
+                            get: { sharpenAmount },
+                            set: { sharpenAmount = $0; colorManager.setFilterValue(displayUUID: dev.uuid, filterName: "sharpenLuminance", value: $0, display: dev) }
+                        ), in: 0.0...1.5)
+                        Text(String(format: "%.2f", sharpenAmount)).font(.system(size: 10.5, design: .monospaced)).frame(width: 36)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Button("生成精修 ICC") {
+                        let lut = CubeLUT.makeRetouchedLUT(saturation: Float(retouchSaturation), contrast: Float(retouchContrast), gamma: Float(retouchGamma), temperatureKelvin: Float(retouchKelvin))
+                        let iccData = ICCProfileEngine.buildICCProfileData(description: "Helios Retouched - \(dev.name)", lut: lut)
+                        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("Helios-\(dev.uuid).icc")
+                        try? iccData.write(to: outURL)
+                        _ = colorManager.iccEngine.applyProfile(url: outURL, to: dev.uuid)
+                        lutStatusMessage = "已写入零损耗 ICC (\(iccData.count) B)"
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.pink)
+                    .controlSize(.small)
+
+                    Button("导入 .cube...") {
+                        let panel = NSOpenPanel()
+                        if let cubeType = UTType(filenameExtension: "cube") { panel.allowedContentTypes = [cubeType] }
+                        if panel.runModal() == .OK, let url = panel.url,
+                           let txt = try? String(contentsOf: url, encoding: .utf8),
+                           let cube = try? CubeLUT.parse(cubeText: txt) {
+                            let iccData = ICCProfileEngine.buildICCProfileData(description: "Helios LUT - \(cube.title)", lut: cube)
+                            let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("Helios-LUT-\(dev.uuid).icc")
+                            try? iccData.write(to: outURL)
+                            _ = colorManager.iccEngine.applyProfile(url: outURL, to: dev.uuid)
+                            lutStatusMessage = "已加载 \(cube.title)"
                         }
-                        .pickerStyle(.segmented)
-                        .frame(width: 260)
                     }
-                }
-            }
+                    .controlSize(.small)
 
-            HStack {
-                Spacer()
-                Button(showAdvancedDrawer ? "收起其他设置" : "其他设置...") {
-                    withAnimation { showAdvancedDrawer.toggle() }
-                }
-            }
+                    Spacer()
 
-            if showAdvancedDrawer {
-                SettingsSectionCard(title: "防篡改保护与底层硬件控制") {
-                    let locked = layoutEngine.protectionRules[dev.uuid]?.hasAnyProtection ?? false
-                    SettingsToggleRow(
-                        title: "锁定当前分辨率、刷新率与 HDR 状态",
-                        subtitle: "防止 macOS 睡眠唤醒或热插拔后刷新率掉回 60Hz 或主副屏错乱。",
-                        showHelp: coordinator.showInlineHelp,
-                        isOn: Binding(
-                            get: { locked },
-                            set: { layoutEngine.setProtectionAll(for: dev, enabled: $0); coordinator.saveConfig() }
-                        )
-                    )
-                    Divider()
-                    HStack(spacing: 10) {
-                        Text("DDC 输入源一键切换:").font(.system(size: 13))
-                        Spacer()
-                        Button("USB-C") { _ = coordinator.ddc.switchInputSource(displayID: dev.displayID, inputValue: 0x1B) }
-                        Button("DP 1") { _ = coordinator.ddc.switchInputSource(displayID: dev.displayID, inputValue: 0x0F) }
-                        Button("HDMI 1") { _ = coordinator.ddc.switchInputSource(displayID: dev.displayID, inputValue: 0x11) }
-                        Button("HDMI 2") { _ = coordinator.ddc.switchInputSource(displayID: dev.displayID, inputValue: 0x12) }
+                    Button("还原") {
+                        colorManager.iccEngine.resetProfileToFactory(displayUUID: dev.uuid)
+                        colorManager.resetColorAdjustments(for: dev)
+                        sharpenAmount = 0
+                        colorManager.setFilterValue(displayUUID: dev.uuid, filterName: "sharpenLuminance", value: nil, display: dev)
+                        lutStatusMessage = "已恢复默认色彩"
                     }
-                    .padding(.vertical, 4)
-                    Divider()
-                    HStack(spacing: 10) {
-                        Text("帧缓冲色彩重映射:").font(.system(size: 13))
-                        Spacer()
-                        Button("标准全彩") { coordinator.colorManager.setFramebufferRemap(for: dev, mode: .standard) }
-                        Button("电子墨水灰度") { coordinator.colorManager.setFramebufferRemap(for: dev, mode: .grayscale) }
-                        Button("硬件反色") { coordinator.colorManager.setFramebufferRemap(for: dev, mode: .inverted) }
-                    }
-                    .padding(.vertical, 4)
+                    .controlSize(.small)
+                }
+
+                if !lutStatusMessage.isEmpty {
+                    Text(lutStatusMessage).font(.system(size: 11)).foregroundStyle(.green)
                 }
             }
         }
     }
 
-    // MARK: Category 2 — 显示组
+    // MARK: - Pillar 2: 虚拟屏与流媒体 (Clean 2-Column Creative Hub)
 
-    private var groupsCategoryPane: some View {
+    private var virtualAndStreamsPane: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("显示组与跨屏协同").font(.title2.bold())
-                if let gIdx = groupEngine.groups.indices.first {
-                    SettingsSectionCard(title: "默认显示组同步策略") {
-                        SettingsToggleRow(
-                            title: "按物理尼特 (Nits) 归一化同步多屏亮度",
-                            subtitle: "将内建 XDR 屏与外接显示器的百分比映射为真实物理尼特亮度，保持跨屏肉眼明暗一致。",
-                            showHelp: coordinator.showInlineHelp,
-                            isOn: $groupEngine.groups[gIdx].synchronizeBrightnessInNits
-                        )
-                        Divider()
-                        HStack {
-                            Text("自动 PPI 逻辑字号匹配").font(.system(size: 13, weight: .medium))
-                            Spacer()
-                            Button("将所有屏幕加入编组并立即匹配 PPI 缩放") {
-                                groupEngine.groups[gIdx].memberUUIDs = topology.displays.map(\.uuid)
-                                groupEngine.applyUIScaleMatching(for: groupEngine.groups[gIdx], topology: topology)
+            VStack(alignment: .leading, spacing: 18) {
+                WorkspaceHeader(title: "虚拟屏幕与实时画面流", subtitle: "无需物理诱骗器即可创建 HiDPI 虚拟显示器，或将任意画面以零拷贝画中画/提词器镜像输出。")
+
+                HStack(alignment: .top, spacing: 16) {
+                    BentoCard(icon: "rectangle.dashed.badge.record", accent: .blue, title: "CGVirtualDisplay 软件虚拟屏幕") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            StudioFeatureActionCard(
+                                icon: "display",
+                                title: "创建 16:9 4K HiDPI 虚拟显示器",
+                                desc: "适用于无头 Mac mini 远程桌面扩展或 2K 显示器超采样镜像。"
+                            ) {
+                                let v = VirtualScreenDefinition(name: "Helios 4K Virtual", aspectWidth: 16, aspectHeight: 9, hiDPI: true)
+                                _ = try? virtualManager.createVirtualScreen(v, connectImmediately: true)
+                                topology.refresh()
                             }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-            }
-            .padding(24)
-        }
-    }
 
-    // MARK: Category 3 — 应用程序 (With Custom KVM Preset & Event Hook Editors!)
-
-    private var appAndKVMCategoryPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("应用程序与自动化").font(.title2.bold())
-
-                SettingsSectionCard(title: "系统联动策略") {
-                    SettingsToggleRow(
-                        title: "外部显示器进入 HDR 模式时自动临时关闭夜览",
-                        subtitle: "避免 macOS 夜览色温叠加导致 HDR 画面严重偏黄，退回 SDR 后自动恢复夜览。",
-                        showHelp: coordinator.showInlineHelp,
-                        isOn: $brightnessEngine.disableNightShiftInHDR
-                    )
-                }
-
-                SettingsSectionCard(title: "一键工作区与软件 KVM 预设") {
-                    ForEach(coordinator.kvmPresets) { preset in
-                        HStack {
-                            Image(systemName: preset.iconSymbol).foregroundStyle(.blue)
-                            Text(preset.name).font(.system(size: 13, weight: .medium))
-                            Spacer()
-                            Button("立即应用") { coordinator.applyKVMScene(preset) }
-                            Button {
-                                coordinator.kvmPresets.removeAll { $0.id == preset.id }
-                                coordinator.saveConfig()
-                            } label: {
-                                Image(systemName: "trash").foregroundStyle(.secondary)
+                            StudioFeatureActionCard(
+                                icon: "aspectratio",
+                                title: "创建 3:2 生产力比例虚拟显示器",
+                                desc: "原生提供 3840×2560 / 1920×1280 黄金生产力长宽比。"
+                            ) {
+                                let v = VirtualScreenDefinition(name: "Helios 3:2 Virtual", aspectWidth: 3, aspectHeight: 2, hiDPI: true, useCustomResolutionList: true, customResolutions: ["3840x2560", "1920x1280"])
+                                _ = try? virtualManager.createVirtualScreen(v, connectImmediately: true)
+                                topology.refresh()
                             }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                    Divider()
-                    HStack {
-                        TextField("新预设名称，例如：切至台式机 DP 口", text: $newPresetName)
-                            .textFieldStyle(.roundedBorder)
-                        Button("保存当前状态为预设") {
-                            guard !newPresetName.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                            let builtInOff = !(topology.displays.first(where: { $0.kind == .builtIn })?.isOnline ?? true)
-                            coordinator.kvmPresets.append(KVMScenePreset(name: newPresetName, disconnectBuiltInDisplay: builtInOff, targetBrightness: 0.8))
-                            newPresetName = ""
-                            coordinator.saveConfig()
-                        }
-                    }
-                }
 
-                SettingsSectionCard(title: "显示器连接 / 断开 / 睡眠 / 唤醒 Shell 脚本钩子") {
-                    ForEach(coordinator.eventHooks) { hook in
-                        HStack {
-                            Text("[\(hook.event.rawValue)]").font(.caption.monospaced()).foregroundStyle(.blue)
-                            Text(hook.shellCommand ?? hook.internalCommand ?? "").font(.caption.monospaced())
-                            Spacer()
-                            Button {
-                                coordinator.eventHooks.removeAll { $0.id == hook.id }
-                                coordinator.saveConfig()
-                            } label: {
-                                Image(systemName: "trash").foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    HStack {
-                        Picker("", selection: $newHookEvent) {
-                            Text("连接时").tag(DisplayLifecycleEvent.onConnect)
-                            Text("断开时").tag(DisplayLifecycleEvent.onDisconnect)
-                            Text("睡眠时").tag(DisplayLifecycleEvent.onSleep)
-                            Text("唤醒时").tag(DisplayLifecycleEvent.onWake)
-                        }
-                        .frame(width: 100)
-                        TextField("输入要执行的 Shell 命令...", text: $newHookCommand)
-                            .textFieldStyle(.roundedBorder)
-                        Button("添加钩子") {
-                            guard !newHookCommand.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-                            coordinator.eventHooks.append(EventHookRule(event: newHookEvent, shellCommand: newHookCommand))
-                            newHookCommand = ""
-                            coordinator.saveConfig()
-                        }
-                    }
-                }
-
-                SettingsSectionCard(title: "CLI / HTTP / URL Scheme 开放接口") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("本地 HTTP 监听端口: http://127.0.0.1:\(coordinator.httpPort)/command/get?identifiers")
-                        Text("自定义 URL Scheme: helios://set?nameLike=Color&connected=off")
-                    }
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                }
-            }
-            .padding(24)
-        }
-    }
-
-    // MARK: Category 4 — 菜单
-
-    private var menuSettingsCategoryPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("菜单栏面板定制").font(.title2.bold())
-                SettingsSectionCard(title: "菜单布局与外观") {
-                    SettingsToggleRow(
-                        title: "默认使用收起极简模式 (仅保留核心滑块与屏幕开关)",
-                        subtitle: "点击菜单中的 ^ / v 胶囊按钮只会在面板内部平滑收起或展开列表，不会关闭菜单面板。",
-                        showHelp: coordinator.showInlineHelp,
-                        isOn: Binding(
-                            get: { coordinator.menuCompactMode },
-                            set: {
-                                coordinator.collapsedDisplayUUIDs.removeAll()
-                                coordinator.menuCompactMode = $0
-                                coordinator.saveConfig()
-                            }
-                        )
-                    )
-                    Divider()
-                    SettingsToggleRow(
-                        title: "触控友好大间距菜单模式 (Touch Support)",
-                        subtitle: "增大二级菜单行高与滑块触控热区，适配外接便携触控屏。",
-                        showHelp: coordinator.showInlineHelp,
-                        isOn: Binding(
-                            get: { coordinator.touchFriendlyMenu },
-                            set: { coordinator.touchFriendlyMenu = $0; coordinator.saveConfig() }
-                        )
-                    )
-                    Divider()
-                    SettingsToggleRow(
-                        title: "在菜单滑块右侧显示实时尼特 (Nits) 读数",
-                        subtitle: "关闭后仅显示百分比数值（如 100%）。",
-                        showHelp: coordinator.showInlineHelp,
-                        isOn: Binding(
-                            get: { coordinator.showNitsInMenu },
-                            set: { coordinator.showNitsInMenu = $0; coordinator.saveConfig() }
-                        )
-                    )
-                }
-            }
-            .padding(24)
-        }
-    }
-
-    // MARK: Category 5 — 键盘与 OSD
-
-    private var keyboardAndOSDCategoryPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("键盘控制与屏幕指示器 (OSD)").font(.title2.bold())
-                SettingsSectionCard(title: "OSD 样式与第三方刘海生态联动") {
-                    HStack {
-                        Text("OSD 呈现样式").font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Picker("", selection: $osdManager.style) {
-                            Text("顶部灵动岛胶囊").tag(OSDPresentationStyle.dynamicIslandCapsule)
-                            Text("底部毛玻璃浮窗").tag(OSDPresentationStyle.floatingLiquidGlass)
-                            Text("macOS 原生 OSD").tag(OSDPresentationStyle.nativeMacOS)
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 340)
-                    }
-                    Divider()
-                    SettingsToggleRow(
-                        title: "接管系统亮度与音量多媒体键",
-                        subtitle: "需在「系统设置 → 隐私与安全性 → 辅助功能」中授权 Helios，使键盘亮度/音量键直接控制鼠标所在的外接显示器。",
-                        showHelp: coordinator.showInlineHelp,
-                        isOn: Binding(
-                            get: { osdManager.interceptMediaKeys },
-                            set: { osdManager.setMediaKeyInterception(enabled: $0) }
-                        )
-                    )
-                    Divider()
-                    SettingsToggleRow(
-                        title: "向 MediaMate / Alcove / BoringNotch 广播 OSD 通知",
-                        subtitle: "通过 DistributedNotificationCenter 发送标准化音量与亮度事件。",
-                        showHelp: coordinator.showInlineHelp,
-                        isOn: $osdManager.broadcastThirdPartyOSDNotifications
-                    )
-                }
-            }
-            .padding(24)
-        }
-    }
-
-    // MARK: Category 6 — 色彩精修、3D LUT 与诊断控制台
-
-    private var colorAndDiagnosticsCategoryPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("色彩精修、3D LUT 与链路诊断").font(.title2.bold())
-
-                if let dev = selectedDevice {
-                    SettingsSectionCard(title: "Color Profile Retouch & .cube 3D LUT — 目标: \(dev.name)") {
-                        HStack { Text("饱和度").frame(width: 90, alignment: .leading); Slider(value: $retouchSaturation, in: 0.0...2.0); Text(String(format: "%.2f", retouchSaturation)).frame(width: 45) }
-                        HStack { Text("对比度").frame(width: 90, alignment: .leading); Slider(value: $retouchContrast, in: 0.5...1.8); Text(String(format: "%.2f", retouchContrast)).frame(width: 45) }
-                        HStack { Text("Gamma").frame(width: 90, alignment: .leading); Slider(value: $retouchGamma, in: 0.6...2.6); Text(String(format: "%.2f", retouchGamma)).frame(width: 45) }
-                        HStack { Text("色温").frame(width: 90, alignment: .leading); Slider(value: $retouchKelvin, in: 3000...9500); Text("\(Int(retouchKelvin))K").frame(width: 45) }
-                        HStack {
-                            Text("全局锐化滤镜").frame(width: 90, alignment: .leading)
-                            Slider(value: Binding(
-                                get: { sharpenAmount },
-                                set: { sharpenAmount = $0; coordinator.colorManager.setFilterValue(displayUUID: dev.uuid, filterName: "sharpenLuminance", value: $0, display: dev) }
-                            ), in: 0.0...1.5)
-                            Text(String(format: "%.2f", sharpenAmount)).frame(width: 45)
-                        }
-                        HStack(spacing: 10) {
-                            Button("生成并应用 ICC 配置文件") {
-                                let lut = CubeLUT.makeRetouchedLUT(saturation: Float(retouchSaturation), contrast: Float(retouchContrast), gamma: Float(retouchGamma), temperatureKelvin: Float(retouchKelvin))
-                                let iccData = ICCProfileEngine.buildICCProfileData(description: "Helios Retouched - \(dev.name)", lut: lut)
-                                let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("Helios-\(dev.uuid).icc")
-                                try? iccData.write(to: outURL)
-                                _ = coordinator.colorManager.iccEngine.applyProfile(url: outURL, to: dev.uuid)
-                                lutStatusMessage = "ICC 生成并挂载成功 (\(iccData.count) 字节)"
-                            }
-                            Button("导入 .cube 3D LUT...") {
-                                let panel = NSOpenPanel()
-                                if let cubeType = UTType(filenameExtension: "cube") { panel.allowedContentTypes = [cubeType] }
-                                if panel.runModal() == .OK, let url = panel.url,
-                                   let txt = try? String(contentsOf: url, encoding: .utf8),
-                                   let cube = try? CubeLUT.parse(cubeText: txt) {
-                                    let iccData = ICCProfileEngine.buildICCProfileData(description: "Helios LUT - \(cube.title)", lut: cube)
-                                    let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("Helios-LUT-\(dev.uuid).icc")
-                                    try? iccData.write(to: outURL)
-                                    _ = coordinator.colorManager.iccEngine.applyProfile(url: outURL, to: dev.uuid)
-                                    lutStatusMessage = "已应用 3D LUT: \(cube.title)"
+                            if !virtualManager.definitions.isEmpty {
+                                Divider()
+                                Text("已创建的虚拟屏幕 (\(virtualManager.definitions.count))").font(.caption.bold()).foregroundStyle(.secondary)
+                                ForEach(virtualManager.definitions) { vdef in
+                                    HStack {
+                                        Text(vdef.name).font(.system(size: 13, weight: .semibold))
+                                        Spacer()
+                                        Button(vdef.isConnected ? "断开" : "连接") {
+                                            try? virtualManager.setVirtualScreenConnected(id: vdef.id, connected: !vdef.isConnected, topology: topology)
+                                        }
+                                        .controlSize(.small)
+                                        Button("销毁") {
+                                            virtualManager.discardVirtualScreen(id: vdef.id, topology: topology)
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                    .padding(8)
+                                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
                                 }
                             }
-                            Button("恢复出厂色彩") {
-                                coordinator.colorManager.iccEngine.resetProfileToFactory(displayUUID: dev.uuid)
-                                coordinator.colorManager.resetColorAdjustments(for: dev)
-                                sharpenAmount = 0
-                                coordinator.colorManager.setFilterValue(displayUUID: dev.uuid, filterName: "sharpenLuminance", value: nil, display: dev)
-                                lutStatusMessage = "已恢复出厂默认配置"
-                            }
-                        }
-                        if !lutStatusMessage.isEmpty {
-                            Text(lutStatusMessage).font(.caption).foregroundStyle(.green)
                         }
                     }
+                    .frame(maxWidth: .infinity)
 
-                    SettingsSectionCard(title: "底层链路诊断与内置 CLI 控制台") {
-                        HStack(spacing: 8) {
-                            Button("EDID 报告") { diagnosticOutput = coordinator.diagnostics.generateEDIDReport(for: dev) }
-                            Button("DPCD 带宽报告") { diagnosticOutput = coordinator.diagnostics.generateDPCDReport(for: dev) }
-                            Button("DSC 压缩报告") { diagnosticOutput = coordinator.diagnostics.generateDSCReport(for: dev) }
-                            Button("CEC 探测") { diagnosticOutput = coordinator.cec.probeCECReport(displayID: dev.displayID) }
-                        }
-                        HStack {
-                            TextField("输入 CLI 指令，例如: get -identifiers", text: $cliCommandInput)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(.body, design: .monospaced))
-                            Button("执行") {
-                                let args = cliCommandInput.split(whereSeparator: \.isWhitespace).map(String.init)
-                                diagnosticOutput = coordinator.commandRouter.execute(arguments: args).output
+                    BentoCard(icon: "pip.enter", accent: .purple, title: "画中画 (PiP)、提词器与竖屏随航") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            StudioFeatureActionCard(
+                                icon: "pip",
+                                title: "启动主屏幕悬浮画中画小窗",
+                                desc: "基于 ScreenCaptureKit 零拷贝采集，支持跨全屏空间置顶监看。"
+                            ) {
+                                Task {
+                                    let cfg = StreamSessionConfig(specifierID: 1, title: "Helios 画中画", sourceKind: .display, sourceDisplayID: CGMainDisplayID())
+                                    try? await coordinator.streamManager.startStream(cfg)
+                                }
+                            }
+
+                            StudioFeatureActionCard(
+                                icon: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                                title: "启动分光镜提词器水平翻转流",
+                                desc: "将屏幕画面实时水平镜像翻转输出至提词器监视器。"
+                            ) {
+                                Task {
+                                    let cfg = StreamSessionConfig(specifierID: 2, title: "Helios 提词器镜像", sourceKind: .display, sourceDisplayID: CGMainDisplayID(), flipHorizontal: true)
+                                    try? await coordinator.streamManager.startStream(cfg)
+                                }
+                            }
+
+                            StudioFeatureActionCard(
+                                icon: "ipad.landscape",
+                                title: "一键构建 iPad 竖屏随航工作流",
+                                desc: "自动创建 3:4 竖屏虚拟桌面并旋转投射，突破苹果官方随航仅限横屏的限制。"
+                            ) {
+                                Task {
+                                    _ = try? await coordinator.streamManager.setupPortraitSidecarWorkflow(virtualManager: virtualManager)
+                                    topology.refresh()
+                                }
+                            }
+
+                            if !coordinator.streamManager.sessions.isEmpty {
+                                Button("关闭全部正在运行的画面流 (\(coordinator.streamManager.sessions.count))") {
+                                    coordinator.streamManager.stopAllStreams()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
                             }
                         }
-                        ScrollView {
-                            Text(diagnosticOutput)
-                                .font(.system(size: 11, design: .monospaced))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
-                                .padding(8)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(22)
+        }
+    }
+
+    // MARK: - Pillar 3: 场景与自动化 (Visual Scene Cards + Multi-Display Sync + OSD/Keyboard + Hooks)
+
+    private var scenesAndAutomationPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                WorkspaceHeader(title: "场景预设与智能联动", subtitle: "一键切换办公/阅读多屏拓扑，配置跨屏物理尼特对齐、灵动岛 OSD 以及插拔自动化脚本。")
+
+                // Scene Bento Grid
+                BentoCard(icon: "sparkles.rectangle.stack", accent: .orange, title: "一键工作区与软件 KVM 场景") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+                            ForEach(coordinator.kvmPresets) { preset in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack {
+                                        Image(systemName: preset.iconSymbol)
+                                            .font(.system(size: 16, weight: .semibold))
+                                            .foregroundStyle(.orange)
+                                        Spacer()
+                                        Button {
+                                            coordinator.kvmPresets.removeAll { $0.id == preset.id }
+                                            coordinator.saveConfig()
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    Text(preset.name)
+                                        .font(.system(size: 13, weight: .bold))
+                                        .lineLimit(1)
+                                    Text(preset.disconnectBuiltInDisplay ? "软断开内建屏 · 亮度 \(Int((preset.targetBrightness ?? 0.8)*100))%" : "多屏全亮 · \(preset.enableHardwareGrayscaleEInk ? "墨水灰度" : "标准全彩")")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                    Button("立即切换") {
+                                        coordinator.applyKVMScene(preset)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.orange)
+                                    .controlSize(.small)
+                                }
+                                .padding(12)
+                                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 11))
+                            }
                         }
-                        .frame(height: 160)
-                        .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+
+                        HStack {
+                            TextField("输入新场景名称，将记录当前屏幕开关与亮度状态...", text: $newPresetName)
+                                .textFieldStyle(.roundedBorder)
+                            Button("保存当前状态为场景") {
+                                guard !newPresetName.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                                let builtInOff = !(topology.displays.first(where: { $0.kind == .builtIn })?.isOnline ?? true)
+                                coordinator.kvmPresets.append(KVMScenePreset(name: newPresetName, disconnectBuiltInDisplay: builtInOff, targetBrightness: 0.8))
+                                newPresetName = ""
+                                coordinator.saveConfig()
+                            }
+                        }
+                    }
+                }
+
+                HStack(alignment: .top, spacing: 16) {
+                    BentoCard(icon: "rectangle.3.group", accent: .blue, title: "多屏感知与热插拔规则") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            BentoToggleTile(
+                                icon: "laptopcomputer.and.arrow.down",
+                                title: "接入外接屏自动开盖息屏",
+                                subtitle: "连上外接显示器自动软断开内建屏，拔线瞬间自动恢复内建屏",
+                                isOn: topology.autoDisconnectBuiltInOnExternal
+                            ) {
+                                topology.autoDisconnectBuiltInOnExternal.toggle()
+                                coordinator.saveConfig()
+                            }
+
+                            if let gIdx = groupEngine.groups.indices.first {
+                                BentoToggleTile(
+                                    icon: "sun.max.circle",
+                                    title: "跨屏物理尼特 (Nits) 亮度同步",
+                                    subtitle: "按真实物理发光尼特曲线对齐内建 XDR 与外接屏亮度",
+                                    isOn: groupEngine.groups[gIdx].synchronizeBrightnessInNits
+                                ) {
+                                    groupEngine.groups[gIdx].synchronizeBrightnessInNits.toggle()
+                                    coordinator.saveConfig()
+                                }
+                            }
+
+                            BentoToggleTile(
+                                icon: "moon.zzz",
+                                title: "进入 HDR 自动临时关闭夜览",
+                                subtitle: "防止夜览暖色叠加导致外接 HDR 电影与游戏偏黄",
+                                isOn: brightnessEngine.disableNightShiftInHDR
+                            ) {
+                                brightnessEngine.disableNightShiftInHDR.toggle()
+                                coordinator.saveConfig()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    BentoCard(icon: "keyboard", accent: .green, title: "快捷键、灵动岛 OSD 与菜单偏好") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Picker("OSD 样式", selection: $osdManager.style) {
+                                Text("灵动岛胶囊").tag(OSDPresentationStyle.dynamicIslandCapsule)
+                                Text("毛玻璃浮窗").tag(OSDPresentationStyle.floatingLiquidGlass)
+                                Text("系统原生").tag(OSDPresentationStyle.nativeMacOS)
+                            }
+                            .pickerStyle(.segmented)
+
+                            BentoToggleTile(
+                                icon: "menubar.dock.rectangle",
+                                title: "菜单栏面板默认使用极简收起态",
+                                subtitle: "打开菜单栏仅展示亮度与分辨率滑块，点 v 展开全部功能",
+                                isOn: coordinator.menuCompactMode
+                            ) {
+                                coordinator.collapsedDisplayUUIDs.removeAll()
+                                coordinator.menuCompactMode.toggle()
+                                coordinator.saveConfig()
+                            }
+
+                            BentoToggleTile(
+                                icon: "dot.radiowaves.left.and.right",
+                                title: "联动第三方刘海软件 (MediaMate / Alcove)",
+                                subtitle: "实时广播音量与亮度通知事件",
+                                isOn: osdManager.broadcastThirdPartyOSDNotifications
+                            ) {
+                                osdManager.broadcastThirdPartyOSDNotifications.toggle()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                BentoCard(icon: "terminal", accent: .secondary, title: "显示器热插拔与睡眠唤醒 Shell 脚本钩子") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(coordinator.eventHooks) { hook in
+                            HStack {
+                                Text(hook.event.rawValue).font(.caption.bold().monospaced()).foregroundStyle(.orange)
+                                Text(hook.shellCommand ?? "").font(.caption.monospaced())
+                                Spacer()
+                                Button {
+                                    coordinator.eventHooks.removeAll { $0.id == hook.id }
+                                    coordinator.saveConfig()
+                                } label: {
+                                    Image(systemName: "trash").foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        HStack {
+                            Picker("", selection: $newHookEvent) {
+                                Text("屏幕连接时").tag(DisplayLifecycleEvent.onConnect)
+                                Text("屏幕断开时").tag(DisplayLifecycleEvent.onDisconnect)
+                                Text("屏幕睡眠时").tag(DisplayLifecycleEvent.onSleep)
+                                Text("屏幕唤醒时").tag(DisplayLifecycleEvent.onWake)
+                            }
+                            .frame(width: 120)
+                            TextField("输入自定义 Shell 脚本，环境变量自动注入 HELIOS_DISPLAY_NAME...", text: $newHookCommand)
+                                .textFieldStyle(.roundedBorder)
+                            Button("添加触发器") {
+                                guard !newHookCommand.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+                                coordinator.eventHooks.append(EventHookRule(event: newHookEvent, shellCommand: newHookCommand))
+                                newHookCommand = ""
+                                coordinator.saveConfig()
+                            }
+                        }
                     }
                 }
             }
-            .padding(24)
+            .padding(22)
         }
     }
 
-    // MARK: Category 7 — 关于
+    // MARK: - Pillar 4: 硬件实验室与终端 (Telemetry Strip + EDID/DPCD/DSC Inspector + Dark CLI Console)
 
-    private var aboutCategoryPane: some View {
-        VStack(spacing: 14) {
-            Spacer()
-            Image(systemName: "sun.max.circle.fill")
-                .font(.system(size: 64))
-                .foregroundStyle(.orange)
-            Text("Helios Display Engine")
-                .font(.title.bold())
-            Text("版本 1.0.0 (Apple Silicon Native · 无试用期限制完全版)")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Text("集成软断开息屏、自适应多屏锚点、Nits 编组同步、CGVirtualDisplay 虚拟屏、Apple Silicon DDC/CI、DP-AUX 原生 HDMI-CEC、免驱音频均衡器与 3D LUT ICC 色彩引擎。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 460)
-            Spacer()
+    private var hardwareLabPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                WorkspaceHeader(title: "硬件实验室与内建终端", subtitle: "实时读取底层 I2C EDID、DisplayPort AUX DPCD 带宽寄存器、VESA DSC 压缩报文及执行 CLI 指令。")
+
+                if let dev = activeDevice {
+                    // 4 Hardware Telemetry Metric Cards
+                    HStack(spacing: 12) {
+                        TelemetryStatCard(
+                            label: "物理尺寸与密度",
+                            value: dev.diagonalInches > 0 ? String(format: "%.1f\" · %.0f PPI", dev.diagonalInches, dev.logicalPPI) : "软件虚拟缓冲",
+                            sub: "Vendor \(dev.vendorNumber) · Model \(dev.modelNumber)"
+                        )
+                        TelemetryStatCard(
+                            label: "当前渲染帧缓冲",
+                            value: dev.currentMode.map { "\($0.pixelWidth)×\($0.pixelHeight)" } ?? "已断电离线",
+                            sub: dev.currentMode.map { $0.isHiDPI ? "2x Retina HiDPI 超采样" : "1x 原生点对点" } ?? "Standby"
+                        )
+                        TelemetryStatCard(
+                            label: "动态范围与色深",
+                            value: dev.isHDREnabled ? "HDR10 PQ" : "SDR 标准动态",
+                            sub: "峰值标称 \(Int(dev.maxNominalNits)) nits"
+                        )
+                        TelemetryStatCard(
+                            label: "开放控制网关",
+                            value: "HTTP :\(coordinator.httpPort)",
+                            sub: "helios:// URL & CLI 就绪"
+                        )
+                    }
+
+                    BentoCard(icon: "cpu", accent: .blue, title: "底层寄存器报文检视器 — \(dev.name)") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Picker("", selection: Binding(
+                                    get: { selectedLabReportKind },
+                                    set: { selectedLabReportKind = $0; refreshLabReport() }
+                                )) {
+                                    Text("EDID 硬件身份").tag(0)
+                                    Text("DPCD 物理链路").tag(1)
+                                    Text("DSC 显示流压缩").tag(2)
+                                    Text("HDMI-CEC 隧道").tag(3)
+                                    Text("快捷键接管状态").tag(4)
+                                }
+                                .pickerStyle(.segmented)
+
+                                Spacer()
+
+                                Button("复制报文") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(diagnosticOutput, forType: .string)
+                                }
+                                .controlSize(.small)
+
+                                if dev.kind == .external {
+                                    Button("VMM7100 转换芯片软复位") {
+                                        _ = coordinator.diagnostics.resetVMM7100Adapter(for: dev)
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            ScrollView {
+                                Text(diagnosticOutput)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(Color(red: 0.86, green: 0.92, blue: 0.98))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                                    .padding(12)
+                            }
+                            .frame(height: 230)
+                            .background(Color(red: 0.09, green: 0.10, blue: 0.13), in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+
+                    BentoCard(icon: "apple.terminal", accent: .green, title: "交互式 CLI 命令台与实时日志流") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Text("helios ❯")
+                                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.orange)
+                                TextField("输入命令，如: get -identifiers 或 set -nameLike=MateView -brightness=80%", text: $cliCommandInput)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                Button("运行") {
+                                    let args = cliCommandInput.split(whereSeparator: \.isWhitespace).map(String.init)
+                                    diagnosticOutput = coordinator.commandRouter.execute(arguments: args).output
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+                            }
+
+                            if !logger.entries.isEmpty {
+                                ScrollView {
+                                    LazyVStack(alignment: .leading, spacing: 3) {
+                                        ForEach(logger.entries.suffix(25).reversed()) { entry in
+                                            Text("[\(entry.level.rawValue)][\(entry.category)] \(entry.message)")
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                                .frame(height: 84)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(22)
         }
-        .padding(32)
+    }
+
+    private func refreshLabReport() {
+        guard let dev = activeDevice else { return }
+        switch selectedLabReportKind {
+        case 0: diagnosticOutput = coordinator.diagnostics.generateEDIDReport(for: dev)
+        case 1: diagnosticOutput = coordinator.diagnostics.generateDPCDReport(for: dev)
+        case 2: diagnosticOutput = coordinator.diagnostics.generateDSCReport(for: dev)
+        case 3: diagnosticOutput = coordinator.cec.probeCECReport(displayID: dev.displayID)
+        default: diagnosticOutput = coordinator.osdManager.generateKeyboardReport()
+        }
     }
 }
 
-// MARK: - Reusable Settings Card Components & Active Tab Pointer Shape
+// MARK: - Helios Studio Design System Primitives
 
-private struct TriangleUpShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        p.closeSubpath()
-        return p
+private struct WorkspaceHeader: View {
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 21, weight: .bold, design: .rounded))
+            Text(subtitle)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
-private struct SettingsSectionCard<Content: View>: View {
-    let title: String?
+private struct BentoCard<Content: View>: View {
+    let icon: String
+    let accent: Color
+    let title: String
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let title = title {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(accent)
+                    .frame(width: 24, height: 24)
+                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
                 Text(title)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .padding(.leading, 4)
+                    .font(.system(size: 13.5, weight: .bold))
+                Spacer()
             }
-            VStack(alignment: .leading, spacing: 10) {
-                content
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
+
+            content
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
     }
 }
 
-private struct SettingsKeyValueRow: View {
-    let key: String
-    let value: String
-
-    var body: some View {
-        HStack {
-            Text(key).font(.system(size: 13, weight: .medium))
-            Spacer()
-            Text(value).font(.system(size: 13)).foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 2)
-    }
-}
-
-private struct SettingsToggleRow: View {
+private struct BentoToggleTile: View {
+    let icon: String
     let title: String
     let subtitle: String
-    let showHelp: Bool
-    @Binding var isOn: Bool
+    let isOn: Bool
+    let action: () -> Void
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                if showHelp && !subtitle.isEmpty {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(isOn ? .white : .secondary)
+                    .frame(width: 28, height: 28)
+                    .background(isOn ? Color.orange : Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Text(subtitle)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
+                Spacer(minLength: 0)
+            }
+            .padding(9)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isOn ? Color.orange.opacity(0.09) : Color.primary.opacity(0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isOn ? Color.orange.opacity(0.35) : Color.primary.opacity(0.06), lineWidth: 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct StagePillButton: View {
+    let icon: String
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Text(title).font(.system(size: 11.5, weight: .medium))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.06), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct StudioFeatureActionCard: View {
+    let icon: String
+    let title: String
+    let desc: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.blue)
+                .frame(width: 36, height: 36)
+                .background(Color.blue.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(desc).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Spacer()
-            Toggle("", isOn: $isOn)
-                .toggleStyle(.switch)
+            Button("启动", action: action)
+                .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .labelsHidden()
         }
-        .padding(.vertical, 2)
+        .padding(10)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct TelemetryStatCard: View {
+    let label: String
+    let value: String
+    let sub: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 14.5, weight: .bold, design: .monospaced))
+                .lineLimit(1)
+            Text(sub)
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.8))
     }
 }

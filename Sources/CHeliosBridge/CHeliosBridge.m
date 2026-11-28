@@ -300,6 +300,19 @@ void ODSetSystemDarkMode(BOOL dark) {
     }
 }
 
+CGImageRef _Nullable ODCaptureWindowRetinaImage(uint32_t windowNumber) {
+    // CGWindowListCreateImage(CGRectNull, kCGWindowListOptionIncludingWindow, windowID, kCGWindowImageBestResolution | kCGWindowImageBoundsIgnoreFraming)
+    typedef CGImageRef _Nullable (*CaptureFn)(CGRect, uint32_t, uint32_t, uint32_t);
+    static CaptureFn fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        fn = (CaptureFn)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    });
+    if (!fn || windowNumber == 0) return NULL;
+    // 0x08 = kCGWindowListOptionIncludingWindow; 0x01 = kCGWindowImageBoundsIgnoreFraming, 0x08 = kCGWindowImageBestResolution -> 0x09
+    return fn(CGRectNull, 0x08, windowNumber, 0x09);
+}
+
 // ============================================================================
 // 2. Virtual Display Wrapper (CGVirtualDisplay*)
 // ============================================================================

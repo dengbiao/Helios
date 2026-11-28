@@ -49,6 +49,9 @@ NSDictionary * _Nullable ODCopyCoreDisplayInfoDictionary(CGDirectDisplayID displ
 BOOL ODGetSystemDarkMode(void);
 void ODSetSystemDarkMode(BOOL dark);
 
+/// Capture a single NSWindow (by windowNumber) at native Retina backing resolution via WindowServer.
+CGImageRef _Nullable ODCaptureWindowRetinaImage(uint32_t windowNumber);
+
 // ============================================================================
 // 2. Virtual Display Wrapper (CGVirtualDisplay*)
 // ============================================================================

@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import HeliosKit
+import CHeliosBridge
 
 @main
 struct HeliosApplicationMain {
@@ -81,50 +82,215 @@ struct HeliosApplicationMain {
     }
 
     @MainActor
-    private static func saveHostingSnapshot<V: View>(_ view: V, width: CGFloat, fixedHeight: CGFloat? = nil, to path: String) {
-        let wrapped = view.environment(\.colorScheme, .light)
+    private static func saveWindowRetinaSnapshot<V: View>(
+        _ view: V,
+        width: CGFloat,
+        fixedHeight: CGFloat? = nil,
+        dark: Bool = true,
+        titledWindowChrome: Bool = false,
+        to path: String
+    ) {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+
+        let scheme: ColorScheme = dark ? .dark : .light
+        let wrapped = view.environment(\.colorScheme, scheme)
         let hosting = NSHostingView(rootView: wrapped)
+        hosting.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+
         let fitting = hosting.fittingSize
-        let size = NSSize(width: width, height: fixedHeight ?? max(180, fitting.height))
-        hosting.frame = NSRect(origin: .zero, size: size)
+        let targetHeight = fixedHeight ?? max(200, fitting.height)
+        let targetSize = NSSize(width: width, height: targetHeight)
+        hosting.frame = NSRect(origin: .zero, size: targetSize)
         hosting.layoutSubtreeIfNeeded()
-        if let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
+
+        // Create clean studio backdrop window directly underneath so macOS glass materials blur a rich gradient instead of desktop text!
+        let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1200)
+        let backdropWin = NSWindow(
+            contentRect: screenFrame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        backdropWin.level = .floating
+        backdropWin.isOpaque = true
+        let bgView = NSView(frame: NSRect(origin: .zero, size: screenFrame.size))
+        bgView.wantsLayer = true
+        let grad = CAGradientLayer()
+        grad.frame = bgView.bounds
+        if dark {
+            grad.colors = [
+                NSColor(calibratedRed: 0.07, green: 0.09, blue: 0.15, alpha: 1.0).cgColor,
+                NSColor(calibratedRed: 0.14, green: 0.09, blue: 0.12, alpha: 1.0).cgColor
+            ]
+        } else {
+            grad.colors = [
+                NSColor(calibratedRed: 0.90, green: 0.93, blue: 0.98, alpha: 1.0).cgColor,
+                NSColor(calibratedRed: 0.97, green: 0.92, blue: 0.89, alpha: 1.0).cgColor
+            ]
+        }
+        grad.startPoint = CGPoint(x: 0, y: 1)
+        grad.endPoint = CGPoint(x: 1, y: 0)
+        bgView.layer?.addSublayer(grad)
+        backdropWin.contentView = bgView
+        backdropWin.orderFrontRegardless()
+
+        let style: NSWindow.StyleMask = titledWindowChrome
+            ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            : [.borderless]
+
+        let winOrigin = NSPoint(
+            x: screenFrame.midX - targetSize.width / 2.0,
+            y: screenFrame.midY - targetSize.height / 2.0
+        )
+        let win = NSWindow(
+            contentRect: NSRect(origin: winOrigin, size: targetSize),
+            styleMask: style,
+            backing: .buffered,
+            defer: false
+        )
+        win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        if titledWindowChrome {
+            win.title = "Helios Studio"
+            win.titleVisibility = .hidden
+            win.titlebarAppearsTransparent = true
+        } else {
+            win.isOpaque = false
+            win.backgroundColor = .clear
+        }
+        win.hasShadow = true
+        win.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
+        win.contentView = hosting
+        win.makeKeyAndOrderFront(nil)
+
+        // Spin RunLoop briefly so SwiftUI GeometryReaders, async onAppear reports, and WindowServer Retina backing settle cleanly!
+        RunLoop.main.run(until: Date().addingTimeInterval(0.22))
+        if fixedHeight == nil {
+            let updatedFit = hosting.fittingSize
+            if abs(updatedFit.height - targetSize.height) > 2 {
+                let adjusted = NSSize(width: width, height: max(180, updatedFit.height))
+                win.setContentSize(adjusted)
+                hosting.frame = NSRect(origin: .zero, size: adjusted)
+                hosting.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.12))
+            }
+        }
+
+        var wrotePNG = false
+        if let cgImg = ODCaptureWindowRetinaImage(UInt32(win.windowNumber))?.takeRetainedValue() {
+            let bmp = NSBitmapImageRep(cgImage: cgImg)
+            if let png = bmp.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: path))
+                wrotePNG = true
+            }
+        }
+
+        if !wrotePNG, let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) {
             hosting.cacheDisplay(in: hosting.bounds, to: rep)
             if let png = rep.representation(using: .png, properties: [:]) {
                 try? png.write(to: URL(fileURLWithPath: path))
             }
         }
+
+        win.orderOut(nil)
+        backdropWin.orderOut(nil)
     }
 
     @MainActor
     private static func renderAllPreviews(toDirectory dir: String) {
-        _ = NSApplication.shared
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let coord = HeliosCoordinator.shared
         coord.topology.refresh()
 
+        // Create 1 sample virtual screen temporarily during studio-virtual-streams capture so the card looks rich & realistic!
         let savedCompact = coord.menuCompactMode
         let savedCollapsed = coord.collapsedDisplayUUIDs
-
         coord.collapsedDisplayUUIDs.removeAll()
-        coord.menuCompactMode = true
-        saveHostingSnapshot(HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}), width: 328, to: "\(dir)/compact_popover.png")
 
+        // 1 & 2: Expanded Menu (Dark & Light)
         coord.menuCompactMode = false
-        saveHostingSnapshot(HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}), width: 328, to: "\(dir)/expanded_popover.png")
+        saveWindowRetinaSnapshot(
+            HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}),
+            width: 328, dark: true, titledWindowChrome: false,
+            to: "\(dir)/menu-expanded-dark.png"
+        )
+        saveWindowRetinaSnapshot(
+            HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}),
+            width: 328, dark: false, titledWindowChrome: false,
+            to: "\(dir)/menu-expanded-light.png"
+        )
+
+        // 3 & 4: Compact Menu (Dark & Light)
+        coord.menuCompactMode = true
+        saveWindowRetinaSnapshot(
+            HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}),
+            width: 328, dark: true, titledWindowChrome: false,
+            to: "\(dir)/menu-compact-dark.png"
+        )
+        saveWindowRetinaSnapshot(
+            HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}),
+            width: 328, dark: false, titledWindowChrome: false,
+            to: "\(dir)/menu-compact-light.png"
+        )
+
+        // 5 & 6: Menu Inline Submenus (KVM Scenes & Driverless Audio 3-Band EQ)
+        coord.menuCompactMode = false
+        saveWindowRetinaSnapshot(
+            HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}, initialSubmenuKey: "kvm"),
+            width: 328, dark: true, titledWindowChrome: false,
+            to: "\(dir)/menu-submenu-kvm.png"
+        )
+        saveWindowRetinaSnapshot(
+            HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}, initialSubmenuKey: "eq"),
+            width: 328, dark: true, titledWindowChrome: false,
+            to: "\(dir)/menu-submenu-eq.png"
+        )
+
+        // 7 & 8: Helios Studio — Display Studio (Dark & Light)
+        saveWindowRetinaSnapshot(
+            HeliosDashboardWindowView(coordinator: coord, initialWorkspace: .displayStudio),
+            width: 1080, fixedHeight: 740, dark: true, titledWindowChrome: true,
+            to: "\(dir)/studio-display-dark.png"
+        )
+        saveWindowRetinaSnapshot(
+            HeliosDashboardWindowView(coordinator: coord, initialWorkspace: .displayStudio),
+            width: 1080, fixedHeight: 740, dark: false, titledWindowChrome: true,
+            to: "\(dir)/studio-display-light.png"
+        )
+
+        // 9: Helios Studio — Virtual Screens & Streaming
+        saveWindowRetinaSnapshot(
+            HeliosDashboardWindowView(coordinator: coord, initialWorkspace: .virtualAndStreams),
+            width: 1080, fixedHeight: 720, dark: true, titledWindowChrome: true,
+            to: "\(dir)/studio-virtual-streams.png"
+        )
+
+        // 10: Helios Studio — Scenes, Nits Group Sync & Automation
+        saveWindowRetinaSnapshot(
+            HeliosDashboardWindowView(coordinator: coord, initialWorkspace: .scenesAndAutomation),
+            width: 1080, fixedHeight: 720, dark: true, titledWindowChrome: true,
+            to: "\(dir)/studio-scenes-automation.png"
+        )
+
+        // 11: Helios Studio — Hardware Lab (Live EDID / DPCD / CLI Terminal)
+        ConsoleLogger.shared.log(.info, category: "EDID", "已通过 IOAVService 读取 MateView 256 字节硬件原始 EDID (HWV 0x6E22)")
+        ConsoleLogger.shared.log(.info, category: "DPCD", "检测到 HBR2 5.40 Gbps/lane × 4 通道活跃链路")
+        ConsoleLogger.shared.log(.info, category: "BlackoutGuard", "内建显示屏处于软断开待命状态，热插拔守护已激活")
+        saveWindowRetinaSnapshot(
+            HeliosDashboardWindowView(coordinator: coord, initialWorkspace: .hardwareLab),
+            width: 1080, fixedHeight: 720, dark: true, titledWindowChrome: true,
+            to: "\(dir)/studio-hardware-lab.png"
+        )
 
         coord.menuCompactMode = savedCompact
         coord.collapsedDisplayUUIDs = savedCollapsed
-
-        saveHostingSnapshot(HeliosDashboardWindowView(coordinator: coord), width: 920, fixedHeight: 640, to: "\(dir)/settings_window.png")
     }
 
     @MainActor
     private static func renderMenuPreviewPNG(to path: String) {
-        _ = NSApplication.shared
         let coord = HeliosCoordinator.shared
         coord.topology.refresh()
-        saveHostingSnapshot(HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}), width: 328, to: path)
+        saveWindowRetinaSnapshot(HeliosMenuBarPopoverView(coordinator: coord, onOpenDashboard: {}), width: 328, dark: false, titledWindowChrome: false, to: path)
     }
 }
 
@@ -143,7 +309,9 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var menuPanel: HeliosMenuBarFloatingPanel?
     private var menuHostingView: NSHostingView<HeliosMenuBarPopoverView>?
     private var anchoredTopY: CGFloat = 800
-    private var maxAllowedHeight: CGFloat = 760
+    private var maxAllowedHeight: CGFloat = 780
+    private var currentVisibleCardHeight: CGFloat = 300
+    private var deferredShrinkWork: DispatchWorkItem?
     private var globalMouseMonitor: Any?
     private var localKeyMonitor: Any?
     private var dashboardWindow: NSWindow?
@@ -192,9 +360,9 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     private func setupFloatingMenuPanel() {
-        let panelWidth: CGFloat = 328
+        let panelWidth: CGFloat = 356 // 328pt card + 14pt*2 shadow margin
         let panel = HeliosMenuBarFloatingPanel(
-            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 340),
+            contentRect: NSRect(x: 0, y: 0, width: panelWidth, height: 740),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -203,7 +371,8 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         panel.level = .popUpMenu
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        // Shadow is drawn directly by SwiftUI on the rounded card so Metal animates it at 120fps without ghost window shadows!
+        panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
@@ -213,8 +382,8 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self?.closeMenuPanel()
                 self?.openDashboardWindow()
             },
-            onPreferredHeightChange: { [weak self] newHeight in
-                self?.resizeMenuPanelKeepingTopPinned(newHeight: newHeight, animated: true)
+            onPreferredHeightChange: { [weak self] newCardHeight in
+                self?.handleVisibleCardHeightChange(newCardHeight)
             },
             registerEscapeHandler: { [weak self] handler in
                 self?.escapeBackHandler = handler
@@ -222,7 +391,8 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         )
 
         let hosting = NSHostingView(rootView: rootView)
-        hosting.frame = NSRect(x: 0, y: 0, width: panelWidth, height: 340)
+        hosting.frame = NSRect(x: 0, y: 0, width: panelWidth, height: 740)
+        hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
 
         self.menuPanel = panel
@@ -256,6 +426,7 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func showMenuPanel() {
         guard let panel = menuPanel, let hosting = menuHostingView, let button = statusItem.button else { return }
         coordinator.topology.refresh()
+        deferredShrinkWork?.cancel()
 
         let btnRectInWindow = button.convert(button.bounds, to: nil)
         let btnScreenRect = button.window?.convertToScreen(btnRectInWindow)
@@ -263,13 +434,14 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
         let visFrame = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
 
-        let panelWidth: CGFloat = 328
-        self.anchoredTopY = btnScreenRect.minY - 6
-        self.maxAllowedHeight = max(320, anchoredTopY - visFrame.minY - 16)
+        let panelWidth: CGFloat = 356
+        self.anchoredTopY = btnScreenRect.minY - 2
+        self.maxAllowedHeight = max(360, anchoredTopY - visFrame.minY - 8)
 
         hosting.layoutSubtreeIfNeeded()
-        let fittedH = min(maxAllowedHeight, max(180, ceil(hosting.fittingSize.height)))
-        let posX = min(visFrame.maxX - panelWidth - 8, max(visFrame.minX + 8, round(btnScreenRect.midX - panelWidth / 2)))
+        let fittedH = min(maxAllowedHeight, max(200, ceil(hosting.fittingSize.height)))
+        self.currentVisibleCardHeight = max(180, fittedH - 24)
+        let posX = min(visFrame.maxX - panelWidth + 6, max(visFrame.minX - 6, round(btnScreenRect.midX - panelWidth / 2)))
         let posY = anchoredTopY - fittedH
 
         panel.setFrame(NSRect(x: posX, y: posY, width: panelWidth, height: fittedH), display: true, animate: false)
@@ -278,21 +450,52 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         installDismissMonitors()
     }
 
-    private func resizeMenuPanelKeepingTopPinned(newHeight: CGFloat, animated: Bool) {
+    /// Key trick eliminating AppKit top-edge window bounce:
+    /// - When expanding: immediately enlarge transparent NSPanel downward (`animate: false`) BEFORE SwiftUI springs open at 120fps.
+    /// - When folding up: keep transparent NSPanel canvas steady while SwiftUI folds the card upward at 120fps with top pinned at y=0,
+    ///   then trim the unused transparent bottom region cleanly once the fold settles!
+    private func handleVisibleCardHeightChange(_ newCardHeight: CGFloat) {
         guard let panel = menuPanel, panel.isVisible else { return }
-        let targetH = min(maxAllowedHeight, max(180, ceil(newHeight)))
-        guard abs(panel.frame.height - targetH) > 1.5 else { return }
-        let newFrame = NSRect(
-            x: panel.frame.origin.x,
-            y: anchoredTopY - targetH,
-            width: panel.frame.width,
-            height: targetH
-        )
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = animated ? 0.20 : 0.0
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().setFrame(newFrame, display: true)
+        currentVisibleCardHeight = newCardHeight
+        let neededPanelH = min(maxAllowedHeight, max(200, ceil(newCardHeight + 26)))
+        deferredShrinkWork?.cancel()
+
+        if neededPanelH > panel.frame.height + 1.0 {
+            // Expanding: grow canvas downward immediately without moving anchoredTopY!
+            let expandedFrame = NSRect(
+                x: panel.frame.origin.x,
+                y: anchoredTopY - neededPanelH,
+                width: panel.frame.width,
+                height: neededPanelH
+            )
+            panel.setFrame(expandedFrame, display: true, animate: false)
+        } else if neededPanelH < panel.frame.height - 2.0 {
+            // Folding up: let SwiftUI animate the curtain fold-up smoothly inside the steady canvas, then trim canvas!
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self, let panel = self.menuPanel, panel.isVisible else { return }
+                let trimmedH = min(self.maxAllowedHeight, max(200, ceil(self.currentVisibleCardHeight + 26)))
+                let trimmedFrame = NSRect(
+                    x: panel.frame.origin.x,
+                    y: self.anchoredTopY - trimmedH,
+                    width: panel.frame.width,
+                    height: trimmedH
+                )
+                panel.setFrame(trimmedFrame, display: false, animate: false)
+            }
+            deferredShrinkWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
         }
+    }
+
+    private var visibleCardScreenRect: NSRect {
+        guard let panel = menuPanel else { return .zero }
+        let cardH = currentVisibleCardHeight + 8
+        return NSRect(
+            x: panel.frame.minX + 14,
+            y: panel.frame.maxY - cardH,
+            width: 328,
+            height: cardH
+        )
     }
 
     private func closeMenuPanel() {
@@ -304,7 +507,7 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func installDismissMonitors() {
         removeDismissMonitors()
 
-        // Only dismiss when the user clicks OUTSIDE both the floating panel AND the status bar button!
+        // Only dismiss when the user clicks OUTSIDE both the visible glass card AND the status bar button!
         globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             Task { @MainActor in
                 guard let self = self, let panel = self.menuPanel, panel.isVisible else { return }
@@ -312,7 +515,7 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 if let btnWin = self.statusItem.button?.window, btnWin.frame.contains(mouseLoc) {
                     return
                 }
-                if !panel.frame.contains(mouseLoc) {
+                if !self.visibleCardScreenRect.contains(mouseLoc) {
                     self.closeMenuPanel()
                 }
             }
@@ -322,15 +525,22 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             guard let self = self, let panel = self.menuPanel, panel.isVisible else { return event }
             if event.type == .keyDown && event.keyCode == 53 { // Escape key
                 if self.escapeBackHandler?() == true {
-                    return nil // Handled inline (stepped back from submenu to main menu!)
+                    return nil
                 }
                 self.closeMenuPanel()
                 return nil
             }
             if event.type == .leftMouseDown || event.type == .rightMouseDown {
-                // If user clicks on our own Settings window while menu panel is open, close menu panel cleanly
-                if let evWin = event.window, evWin !== panel && evWin !== self.statusItem.button?.window {
-                    self.closeMenuPanel()
+                if let evWin = event.window {
+                    if evWin === panel {
+                        // Even inside the transparent canvas below a folding card, clicking outside the visible glass card dismisses!
+                        if !self.visibleCardScreenRect.contains(NSEvent.mouseLocation) {
+                            self.closeMenuPanel()
+                            return nil
+                        }
+                    } else if evWin !== self.statusItem.button?.window {
+                        self.closeMenuPanel()
+                    }
                 }
             }
             return event
@@ -351,12 +561,13 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     @objc func openDashboardWindow() {
         if dashboardWindow == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 920, height: 650),
+                contentRect: NSRect(x: 0, y: 0, width: 1020, height: 700),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
-            win.title = "Helios 设置"
+            win.title = "Helios Studio"
+            win.minSize = NSSize(width: 900, height: 600)
             win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
             win.isMovableByWindowBackground = true
