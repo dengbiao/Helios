@@ -36,7 +36,7 @@
 
 ## 界面实拍预览
 
-> 💡 访问 **[Helios 官方网站 (dengbiao.github.io/Helios)](https://dengbiao.github.io/Helios/#gallery)** 体验交互式轮播画廊、深浅双色界面切换与 `@2x` Retina 灯箱放大检视。
+> 💡 访问 **[Helios 官方网站 (dengbiao.github.io/Helios)](https://dengbiao.github.io/Helios/#gallery)** 体验 **3D 影院级流光画廊**、**熄灯观影模式**、深浅双色界面切换与 `@2x` Retina 灯箱放大检视。
 
 <div align="center">
   <img src="./assets/studio-display-dark.png" width="900" alt="Helios Studio 屏幕工作台" />
