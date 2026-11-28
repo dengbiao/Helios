@@ -1,4 +1,14 @@
-# Helios Display Engine for macOS
+<div align="center">
+  <a href="https://dengbiao.github.io/Helios/">
+    <img src="https://raw.githubusercontent.com/dengbiao/Helios/landing/assets/logo.png" width="140" height="140" alt="Helios" />
+  </a>
+  <h1>Helios Display Engine for macOS</h1>
+  <p>
+    <a href="https://dengbiao.github.io/Helios/"><b>🌐 官方网站 (GitHub Pages)</b></a> ·
+    <a href="https://github.com/dengbiao/Helios/tree/landing"><b>🚀 产品介绍着陆页 (landing 分支)</b></a> ·
+    <a href="https://github.com/dengbiao/Helios/releases/latest"><b>⬇️ 下载安装包 (Releases)</b></a>
+  </p>
+</div>
 
 **Helios** 是一款原生基于 Swift + Objective-C/C 底层框架桥接构建的 macOS 全能显示器管理与色彩控制应用（无需内核扩展 `kext` / `DriverKit`，无需虚拟声卡驱动）。
 
