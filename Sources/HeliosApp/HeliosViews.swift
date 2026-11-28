@@ -87,6 +87,7 @@ public struct HeliosMenuBarPopoverView: View {
     @ObservedObject var virtualManager: VirtualScreenManager
 
     let onOpenDashboard: () -> Void
+    var onOpenSystemSettings: (() -> Void)?
     var onPreferredHeightChange: ((CGFloat) -> Void)?
     var registerEscapeHandler: ((@escaping () -> Bool) -> Void)?
     var initialSubmenuKey: String?
@@ -100,6 +101,7 @@ public struct HeliosMenuBarPopoverView: View {
     public init(
         coordinator: HeliosCoordinator,
         onOpenDashboard: @escaping () -> Void,
+        onOpenSystemSettings: (() -> Void)? = nil,
         onPreferredHeightChange: ((CGFloat) -> Void)? = nil,
         registerEscapeHandler: ((@escaping () -> Bool) -> Void)? = nil,
         initialSubmenuKey: String? = nil
@@ -113,6 +115,7 @@ public struct HeliosMenuBarPopoverView: View {
         self.groupEngine = coordinator.groupEngine
         self.virtualManager = coordinator.virtualManager
         self.onOpenDashboard = onOpenDashboard
+        self.onOpenSystemSettings = onOpenSystemSettings
         self.onPreferredHeightChange = onPreferredHeightChange
         self.registerEscapeHandler = registerEscapeHandler
         self.initialSubmenuKey = initialSubmenuKey
@@ -666,7 +669,21 @@ public struct HeliosMenuBarPopoverView: View {
                             }
                         }
                         Divider().padding(.vertical, 4)
-                        submenuActionItem(icon: "gearshape", title: "打开 Helios 设置主面板...") {
+                        submenuActionItem(
+                            icon: "power.circle",
+                            title: "开机自动启动",
+                            checked: coordinator.launchAtLogin
+                        ) {
+                            coordinator.setLaunchAtLogin(!coordinator.launchAtLogin)
+                        }
+                        submenuActionItem(icon: "gearshape.2", title: "打开应用系统设置...") {
+                            if let openSettings = onOpenSystemSettings {
+                                openSettings()
+                            } else {
+                                onOpenDashboard()
+                            }
+                        }
+                        submenuActionItem(icon: "sparkles.tv", title: "打开 Helios 设置主面板...") {
                             onOpenDashboard()
                         }
                         submenuActionItem(icon: "power", title: "退出 Helios") {
@@ -1072,6 +1089,7 @@ public enum StudioWorkspaceItem: String, CaseIterable, Identifiable {
     case virtualAndStreams = "虚拟屏与流媒体"
     case scenesAndAutomation = "场景与自动化"
     case hardwareLab = "硬件实验室"
+    case systemSettings = "系统设置"
 
     public var id: String { rawValue }
 
@@ -1081,6 +1099,7 @@ public enum StudioWorkspaceItem: String, CaseIterable, Identifiable {
         case .virtualAndStreams: return "pip.enter"
         case .scenesAndAutomation: return "bolt.horizontal.circle"
         case .hardwareLab: return "waveform.path.ecg.rectangle"
+        case .systemSettings: return "gearshape.2.fill"
         }
     }
 
@@ -1090,6 +1109,7 @@ public enum StudioWorkspaceItem: String, CaseIterable, Identifiable {
         case .virtualAndStreams: return "无头虚拟屏 · 画中画 · 竖屏随航"
         case .scenesAndAutomation: return "一键 KVM · 跨屏同步 · 脚本钩子"
         case .hardwareLab: return "EDID / DPCD / DSC 报文 · 终端"
+        case .systemSettings: return "开机自启 · 菜单栏 · OSD · 开放网关"
         }
     }
 }
@@ -1165,6 +1185,8 @@ public struct HeliosDashboardWindowView: View {
                     scenesAndAutomationPane
                 case .hardwareLab:
                     hardwareLabPane
+                case .systemSettings:
+                    systemSettingsPane
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1173,7 +1195,18 @@ public struct HeliosDashboardWindowView: View {
             if selectedDisplayUUID.isEmpty, let initial = activeDevice {
                 selectedDisplayUUID = initial.uuid
             }
+            coordinator.refreshLaunchAtLoginStatus()
             refreshLabReport()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            coordinator.refreshLaunchAtLoginStatus()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("HeliosSelectStudioWorkspace"))) { note in
+            if let raw = note.object as? String, let ws = StudioWorkspaceItem(rawValue: raw) {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    activeWorkspace = ws
+                }
+            }
         }
         .onChange(of: selectedDisplayUUID) { _, _ in
             refreshLabReport()
@@ -2324,6 +2357,15 @@ public struct HeliosDashboardWindowView: View {
                             .pickerStyle(.segmented)
 
                             BentoToggleTile(
+                                icon: "power.circle.fill",
+                                title: "开机自动启动 (登录时自动运行)",
+                                subtitle: coordinator.launchAtLoginStatusText,
+                                isOn: coordinator.launchAtLogin
+                            ) {
+                                coordinator.setLaunchAtLogin(!coordinator.launchAtLogin)
+                            }
+
+                            BentoToggleTile(
                                 icon: "menubar.dock.rectangle",
                                 title: "菜单栏面板默认使用极简收起态",
                                 subtitle: "打开菜单栏仅展示亮度与分辨率滑块，点 v 展开全部功能",
@@ -2508,6 +2550,179 @@ public struct HeliosDashboardWindowView: View {
         case 2: diagnosticOutput = coordinator.diagnostics.generateDSCReport(for: dev)
         case 3: diagnosticOutput = coordinator.cec.probeCECReport(displayID: dev.displayID)
         default: diagnosticOutput = coordinator.osdManager.generateKeyboardReport()
+        }
+    }
+
+    // MARK: - Pillar 5: 应用系统设置 (Launch at Login, Menu Bar, OSD & Gateway Preferences)
+
+    private var systemSettingsPane: some View {
+        let installedInApps = coordinator.launchAtLoginManager.isInstalledInApplications
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                WorkspaceHeader(
+                    title: "应用系统设置",
+                    subtitle: "管理 Helios 开机自动启动、系统登录项状态、菜单栏交互与灵动岛 OSD 偏好及本地控制网关。"
+                )
+
+                HStack(alignment: .top, spacing: 16) {
+                    BentoCard(icon: "power.circle.fill", accent: .orange, title: "开机自动启动与系统集成") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack(spacing: 12) {
+                                Image(systemName: coordinator.launchAtLogin ? "checkmark.seal.fill" : "power.circle")
+                                    .font(.system(size: 18, weight: .semibold))
+                                    .foregroundStyle(coordinator.launchAtLogin ? .white : .orange)
+                                    .frame(width: 34, height: 34)
+                                    .background(
+                                        coordinator.launchAtLogin ? Color.orange : Color.orange.opacity(0.14),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    )
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("开机自动启动")
+                                        .font(.system(size: 13.5, weight: .bold))
+                                    Text(coordinator.launchAtLoginStatusText)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+
+                                Spacer(minLength: 8)
+
+                                Toggle("", isOn: Binding(
+                                    get: { coordinator.launchAtLogin },
+                                    set: { coordinator.setLaunchAtLogin($0) }
+                                ))
+                                .toggleStyle(.switch)
+                                .tint(.orange)
+                                .labelsHidden()
+                            }
+                            .padding(12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(coordinator.launchAtLogin ? Color.orange.opacity(0.09) : Color.primary.opacity(0.035))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .strokeBorder(coordinator.launchAtLogin ? Color.orange.opacity(0.35) : Color.primary.opacity(0.06), lineWidth: 0.9)
+                            )
+
+                            HStack(spacing: 8) {
+                                Image(systemName: installedInApps ? "checkmark.circle.fill" : "info.circle.fill")
+                                    .foregroundStyle(installedInApps ? .green : .orange)
+                                    .font(.system(size: 12.5))
+                                Text(installedInApps ? "已安装至应用程序目录 (/Applications/Helios.app)" : "当前运行路径: \(Bundle.main.bundlePath)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button("系统登录项设置...") {
+                                    coordinator.openSystemLoginItemsSettings()
+                                }
+                                .controlSize(.small)
+                            }
+                            .padding(.horizontal, 4)
+
+                            Divider()
+
+                            BentoToggleTile(
+                                icon: "laptopcomputer.and.arrow.down",
+                                title: "接入外接屏自动开盖息屏",
+                                subtitle: "连上外接显示器自动软断开内建屏，拔线瞬间自动恢复",
+                                isOn: topology.autoDisconnectBuiltInOnExternal
+                            ) {
+                                topology.autoDisconnectBuiltInOnExternal.toggle()
+                                coordinator.saveConfig()
+                            }
+
+                            BentoToggleTile(
+                                icon: "moon.zzz",
+                                title: "进入 HDR 自动临时关闭夜览",
+                                subtitle: "防止夜览暖色叠加导致 HDR 影视与游戏画面偏色",
+                                isOn: brightnessEngine.disableNightShiftInHDR
+                            ) {
+                                brightnessEngine.disableNightShiftInHDR.toggle()
+                                coordinator.saveConfig()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    BentoCard(icon: "menubar.rectangle", accent: .green, title: "菜单栏与灵动岛 OSD 外观") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Picker("OSD 样式", selection: Binding(
+                                get: { osdManager.style },
+                                set: { osdManager.style = $0; coordinator.saveConfig() }
+                            )) {
+                                Text("灵动岛胶囊").tag(OSDPresentationStyle.dynamicIslandCapsule)
+                                Text("毛玻璃浮窗").tag(OSDPresentationStyle.floatingLiquidGlass)
+                                Text("系统原生").tag(OSDPresentationStyle.nativeMacOS)
+                            }
+                            .pickerStyle(.segmented)
+
+                            BentoToggleTile(
+                                icon: "menubar.dock.rectangle",
+                                title: "菜单栏面板默认极简收起",
+                                subtitle: "打开菜单栏仅展示亮度与分辨率滑块，按需展开详情",
+                                isOn: coordinator.menuCompactMode
+                            ) {
+                                coordinator.collapsedDisplayUUIDs.removeAll()
+                                coordinator.menuCompactMode.toggle()
+                                coordinator.saveConfig()
+                            }
+
+                            BentoToggleTile(
+                                icon: "sun.max.circle",
+                                title: "菜单栏显示物理尼特 (Nits) 读数",
+                                subtitle: "在亮度百分比旁同步展示估算物理尼特亮度值",
+                                isOn: coordinator.showNitsInMenu
+                            ) {
+                                coordinator.showNitsInMenu.toggle()
+                                coordinator.saveConfig()
+                            }
+
+                            BentoToggleTile(
+                                icon: "hand.tap",
+                                title: "宽松菜单行距模式",
+                                subtitle: "增大菜单栏子项点击热区，便于触控板与随航操作",
+                                isOn: coordinator.touchFriendlyMenu
+                            ) {
+                                coordinator.touchFriendlyMenu.toggle()
+                                coordinator.saveConfig()
+                            }
+
+                            BentoToggleTile(
+                                icon: "dot.radiowaves.left.and.right",
+                                title: "联动第三方刘海软件 (MediaMate / Alcove)",
+                                subtitle: "调节亮度或音量时同步广播通知事件",
+                                isOn: osdManager.broadcastThirdPartyOSDNotifications
+                            ) {
+                                osdManager.broadcastThirdPartyOSDNotifications.toggle()
+                                coordinator.saveConfig()
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                BentoCard(icon: "network", accent: .blue, title: "本地开放网关、CLI 与配置存储") {
+                    HStack(spacing: 18) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("本地 HTTP 控制端口: 127.0.0.1:\(coordinator.httpPort)  ·  URL Scheme: helios://")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            Text("配置文件路径: \(coordinator.configFileLocation.path)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Button("在访达中显示配置文件") {
+                            NSWorkspace.shared.activateFileViewerSelecting([coordinator.configFileLocation])
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(22)
         }
     }
 }

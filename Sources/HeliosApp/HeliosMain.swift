@@ -16,6 +16,15 @@ struct HeliosApplicationMain {
             return
         }
 
+        // Prevent duplicate menu-bar instances when launched multiple times
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        let existing = NSRunningApplication.runningApplications(withBundleIdentifier: LaunchAtLoginManager.bundleIdentifier)
+            .filter { $0.processIdentifier != myPID && !$0.isTerminated }
+        if let running = existing.first {
+            running.activate()
+            return
+        }
+
         let app = NSApplication.shared
         let delegate = HeliosAppDelegate()
         app.delegate = delegate
@@ -327,9 +336,35 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         )
 
         coordinator.registerSystemObserversAndServer()
+        coordinator.refreshLaunchAtLoginStatus()
+        setupApplicationMainMenu()
         setupStatusBarItem()
         setupFloatingMenuPanel()
         ConsoleLogger.shared.log(.info, category: "Lifecycle", "Helios 已启动 (HTTP API 端口: \(coordinator.httpPort))")
+    }
+
+    private func setupApplicationMainMenu() {
+        let mainMenu = NSMenu()
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "关于 Helios", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "应用系统设置...", action: #selector(openSystemSettingsWindow), keyEquivalent: ",")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 Helios", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 Helios", action: #selector(quitApp), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+
+        let windowMenuItem = NSMenuItem()
+        mainMenu.addItem(windowMenuItem)
+        let windowMenu = NSMenu(title: "窗口")
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenuItem.submenu = windowMenu
+
+        NSApp.mainMenu = mainMenu
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -382,6 +417,10 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self?.closeMenuPanel()
                 self?.openDashboardWindow()
             },
+            onOpenSystemSettings: { [weak self] in
+                self?.closeMenuPanel()
+                self?.openSystemSettingsWindow()
+            },
             onPreferredHeightChange: { [weak self] newCardHeight in
                 self?.handleVisibleCardHeightChange(newCardHeight)
             },
@@ -403,8 +442,14 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         guard let event = NSApp.currentEvent else { return }
         if event.type == .rightMouseUp {
             closeMenuPanel()
+            coordinator.refreshLaunchAtLoginStatus()
             let menu = NSMenu()
-            menu.addItem(withTitle: "打开 Helios 设置面板...", action: #selector(openDashboardWindow), keyEquivalent: ",")
+            menu.addItem(withTitle: "打开 Helios 工作台...", action: #selector(openDashboardWindow), keyEquivalent: "")
+            menu.addItem(withTitle: "应用系统设置...", action: #selector(openSystemSettingsWindow), keyEquivalent: ",")
+            menu.addItem(.separator())
+            let launchItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLaunchAtLoginFromMenu), keyEquivalent: "")
+            launchItem.state = coordinator.launchAtLogin ? .on : .off
+            menu.addItem(launchItem)
             menu.addItem(.separator())
             menu.addItem(withTitle: "仅保留主屏 (开盖息屏)", action: #selector(quickDisconnectAllButMain), keyEquivalent: "d")
             menu.addItem(withTitle: "恢复连接所有屏幕", action: #selector(quickConnectAll), keyEquivalent: "r")
@@ -426,6 +471,7 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func showMenuPanel() {
         guard let panel = menuPanel, let hosting = menuHostingView, let button = statusItem.button else { return }
         coordinator.topology.refresh()
+        coordinator.refreshLaunchAtLoginStatus()
         deferredShrinkWork?.cancel()
 
         let btnRectInWindow = button.convert(button.bounds, to: nil)
@@ -559,6 +605,22 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     @objc func openDashboardWindow() {
+        ensureDashboardWindow(initialWorkspace: .displayStudio)
+    }
+
+    @objc func openSystemSettingsWindow() {
+        ensureDashboardWindow(initialWorkspace: .systemSettings)
+        NotificationCenter.default.post(
+            name: Notification.Name("HeliosSelectStudioWorkspace"),
+            object: StudioWorkspaceItem.systemSettings.rawValue
+        )
+    }
+
+    @objc private func toggleLaunchAtLoginFromMenu() {
+        coordinator.setLaunchAtLogin(!coordinator.launchAtLogin)
+    }
+
+    private func ensureDashboardWindow(initialWorkspace: StudioWorkspaceItem) {
         if dashboardWindow == nil {
             let win = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 1020, height: 700),
@@ -574,9 +636,10 @@ final class HeliosAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             win.delegate = self
             win.center()
             win.isReleasedWhenClosed = false
-            win.contentView = NSHostingView(rootView: HeliosDashboardWindowView(coordinator: coordinator))
+            win.contentView = NSHostingView(rootView: HeliosDashboardWindowView(coordinator: coordinator, initialWorkspace: initialWorkspace))
             dashboardWindow = win
         }
+        coordinator.refreshLaunchAtLoginStatus()
         NSApp.setActivationPolicy(.regular)
         dashboardWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

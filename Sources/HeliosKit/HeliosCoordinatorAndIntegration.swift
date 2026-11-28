@@ -2,11 +2,174 @@ import Foundation
 import AppKit
 import Network
 import AppIntents
+import ServiceManagement
 import CHeliosBridge
+
+// MARK: - Launch at Login Manager (SMAppService + LaunchAgent Fallback)
+
+public enum LaunchAtLoginMethod: String, Codable, Equatable, Sendable {
+    case smAppService = "SMAppService"
+    case launchAgent = "LaunchAgent"
+    case disabled = "Disabled"
+}
+
+public final class LaunchAtLoginManager {
+    public static let bundleIdentifier = "com.helios.displayengine"
+    public static let applicationsBundlePath = "/Applications/Helios.app"
+
+    private let customLaunchAgentsDir: URL?
+    private let allowSMAppService: Bool
+    private let customExecutablePath: String?
+
+    public init(
+        customLaunchAgentsDir: URL? = nil,
+        allowSMAppService: Bool = true,
+        customExecutablePath: String? = nil
+    ) {
+        self.customLaunchAgentsDir = customLaunchAgentsDir
+        self.allowSMAppService = allowSMAppService
+        self.customExecutablePath = customExecutablePath
+    }
+
+    public var launchAgentPlistURL: URL {
+        let dir = customLaunchAgentsDir
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        return dir.appendingPathComponent("\(Self.bundleIdentifier).plist")
+    }
+
+    public var isInstalledInApplications: Bool {
+        FileManager.default.fileExists(atPath: Self.applicationsBundlePath)
+    }
+
+    public var resolvedExecutablePath: String {
+        if let custom = customExecutablePath, !custom.isEmpty {
+            return custom
+        }
+        let installedExec = "\(Self.applicationsBundlePath)/Contents/MacOS/Helios"
+        if FileManager.default.isExecutableFile(atPath: installedExec) {
+            return installedExec
+        }
+        let userAppsExec = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Applications/Helios.app/Contents/MacOS/Helios").path
+        if FileManager.default.isExecutableFile(atPath: userAppsExec) {
+            return userAppsExec
+        }
+        return Bundle.main.executableURL?.path ?? installedExec
+    }
+
+    private var canUseSMAppServiceForCurrentBundle: Bool {
+        guard allowSMAppService else { return false }
+        let bundleURL = Bundle.main.bundleURL.standardizedFileURL
+        guard bundleURL.pathExtension.lowercased() == "app",
+              Bundle.main.bundleIdentifier == Self.bundleIdentifier else {
+            return false
+        }
+        // Only register via SMAppService when running from /Applications or ~/Applications
+        // so temporary build folders (e.g. dist/Helios.app) never pollute macOS Login Items.
+        return bundleURL.path == Self.applicationsBundlePath
+            || bundleURL.path.hasPrefix("/Applications/")
+            || bundleURL.path.contains("/Applications/")
+    }
+
+    public var activeMethod: LaunchAtLoginMethod {
+        if allowSMAppService && SMAppService.mainApp.status == .enabled {
+            return .smAppService
+        }
+        if isLaunchAgentEnabledOnDisk {
+            return .launchAgent
+        }
+        return .disabled
+    }
+
+    public var isEnabled: Bool {
+        activeMethod != .disabled
+    }
+
+    public var requiresSystemApproval: Bool {
+        allowSMAppService && SMAppService.mainApp.status == .requiresApproval
+    }
+
+    private var isLaunchAgentEnabledOnDisk: Bool {
+        guard let data = try? Data(contentsOf: launchAgentPlistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            return false
+        }
+        return (plist["RunAtLoad"] as? Bool) ?? true
+    }
+
+    public var statusSummary: String {
+        switch activeMethod {
+        case .smAppService:
+            return "已启用 · 已注册至 macOS 系统登录项 (/Applications/Helios.app)"
+        case .launchAgent:
+            return "已启用 · 登录 macOS 时自动在菜单栏后台静默启动"
+        case .disabled:
+            if requiresSystemApproval {
+                return "待系统批准 · 请在「系统设置 → 通用 → 登录项」中允许 Helios"
+            }
+            return "未启用 · 重启或重新登录 macOS 后需手动打开 Helios"
+        }
+    }
+
+    public static func buildLaunchAgentPlistData(
+        executablePath: String,
+        label: String = bundleIdentifier
+    ) throws -> Data {
+        let payload: [String: Any] = [
+            "Label": label,
+            "ProgramArguments": [executablePath],
+            "RunAtLoad": true,
+            "LimitLoadToSessionType": "Aqua",
+            "ProcessType": "Interactive"
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
+    }
+
+    @discardableResult
+    public func setEnabled(_ enabled: Bool) throws -> LaunchAtLoginMethod {
+        if enabled {
+            if canUseSMAppServiceForCurrentBundle {
+                do {
+                    if SMAppService.mainApp.status != .enabled {
+                        try SMAppService.mainApp.register()
+                    }
+                    if SMAppService.mainApp.status == .enabled {
+                        // Clean up any fallback LaunchAgent plist so Helios never double-launches at login
+                        if FileManager.default.fileExists(atPath: launchAgentPlistURL.path) {
+                            try? FileManager.default.removeItem(at: launchAgentPlistURL)
+                        }
+                        return .smAppService
+                    }
+                } catch {
+                    // Fall through to deterministic LaunchAgent plist registration (e.g. ad-hoc signature environments)
+                }
+            }
+
+            if allowSMAppService && SMAppService.mainApp.status == .requiresApproval {
+                try? SMAppService.mainApp.unregister()
+            }
+
+            let dir = launchAgentPlistURL.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let plistData = try Self.buildLaunchAgentPlistData(executablePath: resolvedExecutablePath)
+            try plistData.write(to: launchAgentPlistURL, options: .atomic)
+            return .launchAgent
+        } else {
+            if allowSMAppService {
+                try? SMAppService.mainApp.unregister()
+            }
+            if FileManager.default.fileExists(atPath: launchAgentPlistURL.path) {
+                try FileManager.default.removeItem(at: launchAgentPlistURL)
+            }
+            return .disabled
+        }
+    }
+}
 
 // MARK: - Persistent Settings Payload
 
 public struct HeliosPersistedConfig: Codable {
+    public var launchAtLogin: Bool? = nil
     public var httpPort: UInt16 = 55778
     public var httpEnabled: Bool = true
     public var apiToken: String? = nil
@@ -50,6 +213,31 @@ public struct HeliosPersistedConfig: Codable {
     ]
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let defaults = HeliosPersistedConfig()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin)
+        self.httpPort = try c.decodeIfPresent(UInt16.self, forKey: .httpPort) ?? defaults.httpPort
+        self.httpEnabled = try c.decodeIfPresent(Bool.self, forKey: .httpEnabled) ?? defaults.httpEnabled
+        self.apiToken = try c.decodeIfPresent(String.self, forKey: .apiToken)
+        self.touchFriendlyMenu = try c.decodeIfPresent(Bool.self, forKey: .touchFriendlyMenu) ?? defaults.touchFriendlyMenu
+        self.menuCompactMode = try c.decodeIfPresent(Bool.self, forKey: .menuCompactMode) ?? defaults.menuCompactMode
+        self.showInlineHelp = try c.decodeIfPresent(Bool.self, forKey: .showInlineHelp) ?? defaults.showInlineHelp
+        self.showNitsInMenu = try c.decodeIfPresent(Bool.self, forKey: .showNitsInMenu) ?? defaults.showNitsInMenu
+        self.hiddenInMenuUUIDs = try c.decodeIfPresent(Set<String>.self, forKey: .hiddenInMenuUUIDs) ?? defaults.hiddenInMenuUUIDs
+        self.keyboardDisabledUUIDs = try c.decodeIfPresent(Set<String>.self, forKey: .keyboardDisabledUUIDs) ?? defaults.keyboardDisabledUUIDs
+        self.customNitsRangeByUUID = try c.decodeIfPresent([String: [Double]].self, forKey: .customNitsRangeByUUID) ?? defaults.customNitsRangeByUUID
+        self.autoDisconnectBuiltInOnExternal = try c.decodeIfPresent(Bool.self, forKey: .autoDisconnectBuiltInOnExternal) ?? defaults.autoDisconnectBuiltInOnExternal
+        self.disableNightShiftInHDR = try c.decodeIfPresent(Bool.self, forKey: .disableNightShiftInHDR) ?? defaults.disableNightShiftInHDR
+        self.osdStyle = try c.decodeIfPresent(OSDPresentationStyle.self, forKey: .osdStyle) ?? defaults.osdStyle
+        self.groups = try c.decodeIfPresent([DisplayGroupConfig].self, forKey: .groups) ?? defaults.groups
+        self.protectionRules = try c.decodeIfPresent([String: LayoutProtectionRule].self, forKey: .protectionRules) ?? defaults.protectionRules
+        self.virtualScreens = try c.decodeIfPresent([VirtualScreenDefinition].self, forKey: .virtualScreens) ?? defaults.virtualScreens
+        self.networkDevices = try c.decodeIfPresent([NetworkDeviceConfig].self, forKey: .networkDevices) ?? defaults.networkDevices
+        self.eventHooks = try c.decodeIfPresent([EventHookRule].self, forKey: .eventHooks) ?? defaults.eventHooks
+        self.kvmPresets = try c.decodeIfPresent([KVMScenePreset].self, forKey: .kvmPresets) ?? defaults.kvmPresets
+    }
 }
 
 // MARK: - Central Helios Coordinator
@@ -70,7 +258,10 @@ public final class HeliosCoordinator: ObservableObject {
     public let brightnessEngine = BrightnessAndAppleEngine()
     public let diagnostics = DisplayDiagnosticsEngine()
     public let osdManager = OSDAndMediaKeysManager()
+    public let launchAtLoginManager: LaunchAtLoginManager
 
+    @Published public var launchAtLogin: Bool = false
+    @Published public var launchAtLoginStatusText: String = "未启用 · 重启或重新登录 macOS 后需手动打开 Helios"
     @Published public var eventHooks: [EventHookRule] = []
     @Published public var kvmPresets: [KVMScenePreset] = []
     @Published public var touchFriendlyMenu: Bool = false
@@ -89,10 +280,16 @@ public final class HeliosCoordinator: ObservableObject {
     public private(set) var httpServer: HeliosHTTPServer?
 
     private let configFileURL: URL
+    public var configFileLocation: URL { configFileURL }
     private var reconfigRegistered = false
 
-    public init(topologyBackend: DisplayTopologyBackend = LiveMacDisplayBackend(), configURL: URL? = nil) {
+    public init(
+        topologyBackend: DisplayTopologyBackend = LiveMacDisplayBackend(),
+        configURL: URL? = nil,
+        launchAtLoginManager: LaunchAtLoginManager = LaunchAtLoginManager()
+    ) {
         self.topology = DisplayTopologyManager(backend: topologyBackend)
+        self.launchAtLoginManager = launchAtLoginManager
         if let customURL = configURL {
             self.configFileURL = customURL
         } else {
@@ -103,7 +300,47 @@ public final class HeliosCoordinator: ObservableObject {
         }
 
         loadConfig()
+        refreshLaunchAtLoginStatus()
         bindCallbacks()
+    }
+
+    public func refreshLaunchAtLoginStatus() {
+        let enabled = launchAtLoginManager.isEnabled
+        let summary = launchAtLoginManager.statusSummary
+        if Thread.isMainThread {
+            self.launchAtLogin = enabled
+            self.launchAtLoginStatusText = summary
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.launchAtLogin = enabled
+                self?.launchAtLoginStatusText = summary
+            }
+        }
+    }
+
+    @discardableResult
+    public func setLaunchAtLogin(_ enabled: Bool) -> Bool {
+        do {
+            let method = try launchAtLoginManager.setEnabled(enabled)
+            refreshLaunchAtLoginStatus()
+            saveConfig()
+            ConsoleLogger.shared.log(
+                .info,
+                category: "LaunchAtLogin",
+                enabled ? "已开启开机自动启动 (\(method.rawValue))" : "已关闭开机自动启动"
+            )
+            return launchAtLoginManager.isEnabled == enabled
+        } catch {
+            refreshLaunchAtLoginStatus()
+            ConsoleLogger.shared.log(.error, category: "LaunchAtLogin", "设置开机自动启动失败: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    public func openSystemLoginItemsSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func bindCallbacks() {
@@ -389,6 +626,7 @@ public final class HeliosCoordinator: ObservableObject {
 
     public func saveConfig() {
         var cfg = HeliosPersistedConfig()
+        cfg.launchAtLogin = launchAtLoginManager.isEnabled
         cfg.httpPort = httpPort
         cfg.apiToken = apiToken
         cfg.touchFriendlyMenu = touchFriendlyMenu
@@ -596,6 +834,10 @@ public final class HeliosCommandRouter {
         if params["darkMode"] != nil {
             return CommandExecutionResult(exitCode: 0, output: coordinator.brightnessEngine.darkModeEnabled ? "on" : "off")
         }
+        if params["launchAtLogin"] != nil {
+            coordinator.refreshLaunchAtLoginStatus()
+            return CommandExecutionResult(exitCode: 0, output: coordinator.launchAtLogin ? "on" : "off")
+        }
 
         guard let dev = target else {
             return CommandExecutionResult(exitCode: 1, output: "Target display not found.")
@@ -667,6 +909,10 @@ public final class HeliosCommandRouter {
         if let dm = params["darkMode"] {
             coordinator.brightnessEngine.setDarkMode(enabled: Self.parseBool(dm))
             return CommandExecutionResult(exitCode: 0, output: "OK")
+        }
+        if let lal = params["launchAtLogin"] {
+            let ok = coordinator.setLaunchAtLogin(Self.parseBool(lal))
+            return CommandExecutionResult(exitCode: ok ? 0 : 1, output: ok ? "OK" : "Failed to update launchAtLogin")
         }
         if let logo = params["appleLogoBrightness"], let val = Self.parseNormalizedDouble(logo) {
             coordinator.brightnessEngine.setAppleLogoBrightness(val)
@@ -801,6 +1047,11 @@ public final class HeliosCommandRouter {
             coordinator.brightnessEngine.setDarkMode(enabled: !coordinator.brightnessEngine.darkModeEnabled)
             return CommandExecutionResult(exitCode: 0, output: "OK")
         }
+        if params["launchAtLogin"] != nil {
+            let next = !coordinator.launchAtLoginManager.isEnabled
+            let ok = coordinator.setLaunchAtLogin(next)
+            return CommandExecutionResult(exitCode: ok ? 0 : 1, output: ok ? "OK" : "Failed to toggle launchAtLogin")
+        }
         guard let dev = target else {
             return CommandExecutionResult(exitCode: 1, output: "Target display not found.")
         }
@@ -931,6 +1182,8 @@ public final class HeliosCommandRouter {
 
     Examples:
       Helios get -identifiers
+      Helios get -launchAtLogin
+      Helios set -launchAtLogin=on
       Helios set -nameLike="Color LCD" -connected=off
       Helios set -tagID=2 -connected=on
       Helios set -nameLike=MateView -brightness=80%

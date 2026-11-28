@@ -629,6 +629,51 @@ struct HeliosSelfTestMain {
             try t.check(ambLevel > 0.2 && ambLevel <= 1.0, "PROLED Apple Logo Ambience curve smoothed properly")
         }
 
+        // Suite 12: LaunchAtLogin Manager, LaunchAgent Plist Integrity, CLI & Config Backward Compatibility
+        h.runSuite("12. LaunchAtLogin Manager, Plist Integrity & CLI E2E") { t in
+            let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("helios-loginitem-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+            let tempAgentsDir = tempRoot.appendingPathComponent("LaunchAgents", isDirectory: true)
+            let tempConfig = tempRoot.appendingPathComponent("config.json")
+
+            // 1. Verify legacy config.json without "launchAtLogin" decodes cleanly without dropping user settings
+            let legacyJSON = #"{"httpPort": 55888, "showNitsInMenu": false, "menuCompactMode": true}"#.data(using: .utf8)!
+            try legacyJSON.write(to: tempConfig)
+
+            let loginMgr = LaunchAtLoginManager(
+                customLaunchAgentsDir: tempAgentsDir,
+                allowSMAppService: false,
+                customExecutablePath: "/Applications/Helios.app/Contents/MacOS/Helios"
+            )
+            let coord = HeliosCoordinator(configURL: tempConfig, launchAtLoginManager: loginMgr)
+            try t.checkEqual(coord.httpPort, 55888, "Legacy config httpPort preserved")
+            try t.checkEqual(coord.menuCompactMode, true, "Legacy config menuCompactMode preserved")
+            try t.checkEqual(coord.launchAtLogin, false, "Starts disabled in isolated LaunchAgents directory")
+
+            // 2. Enable via CLI command router and validate generated LaunchAgent XML plist
+            let onRes = coord.commandRouter.execute(arguments: ["set", "-launchAtLogin=on"])
+            try t.checkEqual(onRes.exitCode, 0)
+            try t.checkEqual(coord.launchAtLogin, true, "Coordinator launchAtLogin updated to true")
+            try t.checkEqual(coord.commandRouter.execute(arguments: ["get", "-launchAtLogin"]).output, "on")
+            try t.check(FileManager.default.fileExists(atPath: loginMgr.launchAgentPlistURL.path), "LaunchAgent plist written")
+
+            let plistData = try Data(contentsOf: loginMgr.launchAgentPlistURL)
+            let plistObj = try PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any]
+            try t.checkEqual(plistObj?["Label"] as? String, "com.helios.displayengine")
+            try t.checkEqual(plistObj?["RunAtLoad"] as? Bool, true)
+            try t.checkEqual(plistObj?["LimitLoadToSessionType"] as? String, "Aqua")
+            try t.checkEqual(plistObj?["ProgramArguments"] as? [String], ["/Applications/Helios.app/Contents/MacOS/Helios"])
+
+            // 3. Toggle off via CLI and confirm plist removal & persisted config update
+            let toggleRes = coord.commandRouter.execute(arguments: ["toggle", "-launchAtLogin"])
+            try t.checkEqual(toggleRes.exitCode, 0)
+            try t.checkEqual(coord.launchAtLogin, false, "Toggled off cleanly")
+            try t.checkEqual(coord.commandRouter.execute(arguments: ["get", "-launchAtLogin"]).output, "off")
+            try t.check(!FileManager.default.fileExists(atPath: loginMgr.launchAgentPlistURL.path), "LaunchAgent plist removed on disable")
+        }
+
         print("------------------------------------------------------------------------")
         print(" Summary: \(h.passedSuites) suites passed, \(h.failedSuites) failed (\(h.totalAssertions) assertions verified)")
         print("========================================================================")

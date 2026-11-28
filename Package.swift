@@ -52,7 +52,8 @@ let package = Package(
                 .linkedFramework("CoreAudio"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("AVFAudio"),
-                .linkedFramework("AppIntents")
+                .linkedFramework("AppIntents"),
+                .linkedFramework("ServiceManagement")
             ]
         ),
         .executableTarget(
