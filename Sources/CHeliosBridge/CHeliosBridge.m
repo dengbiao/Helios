@@ -1,4 +1,5 @@
 #import "CHeliosBridge.h"
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <dlfcn.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
@@ -311,6 +312,16 @@ CGImageRef _Nullable ODCaptureWindowRetinaImage(uint32_t windowNumber) {
     if (!fn || windowNumber == 0) return NULL;
     // 0x08 = kCGWindowListOptionIncludingWindow; 0x01 = kCGWindowImageBoundsIgnoreFraming, 0x08 = kCGWindowImageBestResolution -> 0x09
     return fn(CGRectNull, 0x08, windowNumber, 0x09);
+}
+
+BOOL ODWakeLocalDisplayActivity(void) {
+    IOPMAssertionID assertionID = kIOPMNullAssertionID;
+    IOReturn ret = IOPMAssertionDeclareUserActivity(
+        CFSTR("Helios Built-in Display Auto-Recovery"),
+        kIOPMUserActiveLocal,
+        &assertionID
+    );
+    return ret == kIOReturnSuccess;
 }
 
 // ============================================================================

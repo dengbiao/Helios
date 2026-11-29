@@ -353,6 +353,16 @@ public struct HeliosMenuBarPopoverView: View {
                     .help("当前主显示屏")
             }
 
+            if dev.kind == .builtIn && topology.builtInAutoOpened {
+                Text("自动点亮")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+                    .help("因外接显示器断开而自动打开；重新接入外接显示器时将默认关闭内建屏")
+            }
+
             Spacer()
 
             if topology.canSafelyDisconnect(dev) {
@@ -369,7 +379,11 @@ public struct HeliosMenuBarPopoverView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
-                .help("软断开此显示屏")
+                .help(
+                    dev.kind != .builtIn && !(topology.displays.first(where: { $0.kind == .builtIn })?.isOnline ?? true)
+                        ? "软断开此显示器并自动点亮内建显示屏"
+                        : "软断开此显示屏"
+                )
             }
         }
         .padding(.horizontal, 12)
@@ -824,7 +838,7 @@ public struct HeliosMenuBarPopoverView: View {
                             title: confirmingOff ? "再次点击确认关闭显示器硬件电源" : "发送 DDC 硬件待机关屏指令"
                         ) {
                             if confirmingOff {
-                                _ = coordinator.ddc.powerOffDisplay(displayID: dev.displayID)
+                                _ = coordinator.powerOffDisplaySafely(dev)
                                 pendingPowerOffUUID = nil
                             } else {
                                 pendingPowerOffUUID = dev.uuid
@@ -1705,7 +1719,7 @@ public struct HeliosDashboardWindowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("「\(dev.name)」当前处于开盖息屏（软断开）状态")
                     .font(.headline)
-                Text("此时 macOS WindowServer 已完全释放该屏幕合成缓冲，鼠标不会滑入黑屏区域，而自带键盘、触控板与 Touch ID 保持工作。点击右上角「重新点亮屏幕」即可随时恢复双屏。")
+                Text("此时 macOS WindowServer 已完全释放该屏幕合成缓冲，鼠标不会滑入黑屏区域，而自带键盘、触控板与 Touch ID 保持工作。断开外接显示器时会自动恢复点亮内建屏，重新接入外接显示器后也会自动恢复关闭；点击右上角「重新点亮屏幕」则切换为双屏常亮。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -2319,6 +2333,9 @@ public struct HeliosDashboardWindowView: View {
                                 isOn: topology.autoDisconnectBuiltInOnExternal
                             ) {
                                 topology.autoDisconnectBuiltInOnExternal.toggle()
+                                if topology.autoDisconnectBuiltInOnExternal {
+                                    topology.refresh(forceReconcileBuiltIn: true)
+                                }
                                 coordinator.saveConfig()
                             }
 
@@ -2631,6 +2648,9 @@ public struct HeliosDashboardWindowView: View {
                                 isOn: topology.autoDisconnectBuiltInOnExternal
                             ) {
                                 topology.autoDisconnectBuiltInOnExternal.toggle()
+                                if topology.autoDisconnectBuiltInOnExternal {
+                                    topology.refresh(forceReconcileBuiltIn: true)
+                                }
                                 coordinator.saveConfig()
                             }
 

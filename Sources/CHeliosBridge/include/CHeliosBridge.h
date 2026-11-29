@@ -52,6 +52,9 @@ void ODSetSystemDarkMode(BOOL dark);
 /// Capture a single NSWindow (by windowNumber) at native Retina backing resolution via WindowServer.
 CGImageRef _Nullable ODCaptureWindowRetinaImage(uint32_t windowNumber);
 
+/// Declare local user activity via IOKit power management so sleeping displays wake up immediately during BlackoutGuard recovery.
+BOOL ODWakeLocalDisplayActivity(void);
+
 // ============================================================================
 // 2. Virtual Display Wrapper (CGVirtualDisplay*)
 // ============================================================================

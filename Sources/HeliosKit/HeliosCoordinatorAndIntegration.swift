@@ -181,6 +181,8 @@ public struct HeliosPersistedConfig: Codable {
     public var keyboardDisabledUUIDs: Set<String> = []
     public var customNitsRangeByUUID: [String: [Double]] = [:]
     public var autoDisconnectBuiltInOnExternal: Bool = false
+    public var builtInClosedWithExternal: Bool = false
+    public var builtInAutoOpened: Bool = false
     public var disableNightShiftInHDR: Bool = true
     public var osdStyle: OSDPresentationStyle = .dynamicIslandCapsule
     public var groups: [DisplayGroupConfig] = [DisplayGroupConfig()]
@@ -229,6 +231,8 @@ public struct HeliosPersistedConfig: Codable {
         self.keyboardDisabledUUIDs = try c.decodeIfPresent(Set<String>.self, forKey: .keyboardDisabledUUIDs) ?? defaults.keyboardDisabledUUIDs
         self.customNitsRangeByUUID = try c.decodeIfPresent([String: [Double]].self, forKey: .customNitsRangeByUUID) ?? defaults.customNitsRangeByUUID
         self.autoDisconnectBuiltInOnExternal = try c.decodeIfPresent(Bool.self, forKey: .autoDisconnectBuiltInOnExternal) ?? defaults.autoDisconnectBuiltInOnExternal
+        self.builtInClosedWithExternal = try c.decodeIfPresent(Bool.self, forKey: .builtInClosedWithExternal) ?? defaults.builtInClosedWithExternal
+        self.builtInAutoOpened = try c.decodeIfPresent(Bool.self, forKey: .builtInAutoOpened) ?? defaults.builtInAutoOpened
         self.disableNightShiftInHDR = try c.decodeIfPresent(Bool.self, forKey: .disableNightShiftInHDR) ?? defaults.disableNightShiftInHDR
         self.osdStyle = try c.decodeIfPresent(OSDPresentationStyle.self, forKey: .osdStyle) ?? defaults.osdStyle
         self.groups = try c.decodeIfPresent([DisplayGroupConfig].self, forKey: .groups) ?? defaults.groups
@@ -282,13 +286,14 @@ public final class HeliosCoordinator: ObservableObject {
     private let configFileURL: URL
     public var configFileLocation: URL { configFileURL }
     private var reconfigRegistered = false
+    private var pendingReconfigRefreshWork: DispatchWorkItem?
 
     public init(
         topologyBackend: DisplayTopologyBackend = LiveMacDisplayBackend(),
         configURL: URL? = nil,
         launchAtLoginManager: LaunchAtLoginManager = LaunchAtLoginManager()
     ) {
-        self.topology = DisplayTopologyManager(backend: topologyBackend)
+        self.topology = DisplayTopologyManager(backend: topologyBackend, deferInitialRefresh: true)
         self.launchAtLoginManager = launchAtLoginManager
         if let customURL = configURL {
             self.configFileURL = customURL
@@ -302,6 +307,7 @@ public final class HeliosCoordinator: ObservableObject {
         loadConfig()
         refreshLaunchAtLoginStatus()
         bindCallbacks()
+        topology.refresh(forceReconcileBuiltIn: true)
     }
 
     public func refreshLaunchAtLoginStatus() {
@@ -349,6 +355,16 @@ public final class HeliosCoordinator: ObservableObject {
             self.handleTopologyDiff(old: oldList, new: newList)
         }
 
+        topology.onBuiltInAutoRecovered = { [weak self] builtIn in
+            guard let self = self else { return }
+            _ = ODWakeLocalDisplayActivity()
+            self.brightnessEngine.ensureMinimumVisibleBrightness(for: builtIn, colorManager: self.colorManager)
+        }
+
+        topology.onBuiltInMemoryStateChanged = { [weak self] in
+            self?.saveConfig()
+        }
+
         osdManager.onMediaKeyAction = { [weak self] keyCode in
             self?.handleInterceptedMediaKey(keyCode)
         }
@@ -364,6 +380,44 @@ public final class HeliosCoordinator: ObservableObject {
         }
     }
 
+    public func scheduleCoalescedTopologyRefresh(delay: TimeInterval = 0.12) {
+        let scheduleBlock = { [weak self] in
+            guard let self = self else { return }
+            self.pendingReconfigRefreshWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                self.pendingReconfigRefreshWork = nil
+                self.topology.refresh()
+            }
+            self.pendingReconfigRefreshWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+        if Thread.isMainThread {
+            scheduleBlock()
+        } else {
+            DispatchQueue.main.async(execute: scheduleBlock)
+        }
+    }
+
+    @discardableResult
+    public func powerOffDisplaySafely(_ dev: DisplayDevice) -> Bool {
+        if dev.kind != .builtIn {
+            let hasOtherOnlinePhysical = topology.displays.contains {
+                $0.uuid != dev.uuid && $0.isPhysicalDisplay && $0.isOnline
+            }
+            if !hasOtherOnlinePhysical,
+               let offlineBuiltIn = topology.displays.first(where: { $0.kind == .builtIn && !$0.isOnline }) {
+                ConsoleLogger.shared.log(
+                    .info,
+                    category: "BlackoutGuard",
+                    "发送外接显示器待机指令前自动点亮内建显示屏「\(offlineBuiltIn.name)」，防止黑屏"
+                )
+                topology.autoOpenBuiltInForExternalFallback()
+            }
+        }
+        return ddc.powerOffDisplay(displayID: dev.displayID)
+    }
+
     public func registerSystemObserversAndServer() {
         if !reconfigRegistered {
             reconfigRegistered = true
@@ -373,10 +427,16 @@ public final class HeliosCoordinator: ObservableObject {
                 // Wait until configuration transaction finishes
                 if flags.contains(.beginConfigurationFlag) { return }
                 let coord = Unmanaged<HeliosCoordinator>.fromOpaque(userInfo).takeUnretainedValue()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    coord.topology.refresh()
-                }
+                coord.scheduleCoalescedTopologyRefresh(delay: 0.12)
             }, selfPtr)
+
+            NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.scheduleCoalescedTopologyRefresh(delay: 0.15)
+            }
 
             NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.screensDidSleepNotification,
@@ -392,7 +452,7 @@ public final class HeliosCoordinator: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 guard let self = self else { return }
-                self.topology.refresh()
+                self.topology.refresh(forceReconcileBuiltIn: true)
                 if self.layoutEngine.autoApplyProtection {
                     self.layoutEngine.enforceProtections(topology: self.topology)
                 }
@@ -637,6 +697,8 @@ public final class HeliosCoordinator: ObservableObject {
         cfg.keyboardDisabledUUIDs = keyboardDisabledUUIDs
         cfg.customNitsRangeByUUID = customNitsRangeByUUID
         cfg.autoDisconnectBuiltInOnExternal = topology.autoDisconnectBuiltInOnExternal
+        cfg.builtInClosedWithExternal = topology.builtInClosedWithExternal
+        cfg.builtInAutoOpened = topology.builtInAutoOpened
         cfg.disableNightShiftInHDR = brightnessEngine.disableNightShiftInHDR
         cfg.osdStyle = osdManager.style
         cfg.groups = groupEngine.groups
@@ -671,6 +733,10 @@ public final class HeliosCoordinator: ObservableObject {
         self.keyboardDisabledUUIDs = cfg.keyboardDisabledUUIDs
         self.customNitsRangeByUUID = cfg.customNitsRangeByUUID
         self.topology.autoDisconnectBuiltInOnExternal = cfg.autoDisconnectBuiltInOnExternal
+        self.topology.restoreBuiltInMemoryState(
+            closedWithExternal: cfg.builtInClosedWithExternal,
+            autoOpened: cfg.builtInAutoOpened
+        )
         self.brightnessEngine.disableNightShiftInHDR = cfg.disableNightShiftInHDR
         self.osdManager.style = cfg.osdStyle
         self.groupEngine.groups = cfg.groups
@@ -837,6 +903,19 @@ public final class HeliosCommandRouter {
         if params["launchAtLogin"] != nil {
             coordinator.refreshLaunchAtLoginStatus()
             return CommandExecutionResult(exitCode: 0, output: coordinator.launchAtLogin ? "on" : "off")
+        }
+        if params["builtInState"] != nil {
+            coordinator.topology.refresh()
+            let builtInOnline = coordinator.topology.displays.first(where: { $0.kind == .builtIn })?.isOnline ?? false
+            let payload: [String: Bool] = [
+                "builtInOnline": builtInOnline,
+                "builtInClosedWithExternal": coordinator.topology.builtInClosedWithExternal,
+                "builtInAutoOpened": coordinator.topology.builtInAutoOpened
+            ]
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.sortedKeys]
+            let data = (try? enc.encode(payload)) ?? Data()
+            return CommandExecutionResult(exitCode: 0, output: String(data: data, encoding: .utf8) ?? "{}")
         }
 
         guard let dev = target else {
@@ -1112,7 +1191,7 @@ public final class HeliosCommandRouter {
             } else if params["resetVMM7100"] != nil {
                 _ = coordinator.diagnostics.resetVMM7100Adapter(for: dev)
             } else if params["hardwarePowerOff"] != nil {
-                _ = coordinator.ddc.powerOffDisplay(displayID: dev.displayID)
+                _ = coordinator.powerOffDisplaySafely(dev)
             } else if let cecSpec = params["sendCEC"], let action = CECCommandAction.parse(cecSpec) {
                 let dest = params["CECAddress"].map(CECLogicalAddress.from) ?? .tv
                 let ok = coordinator.cec.sendCEC(displayID: dev.displayID, action: action, destination: dest)
@@ -1240,17 +1319,29 @@ public final class HeliosHTTPServer {
             let rawPath = tokens.count >= 2 ? String(tokens[1]) : "/help"
 
             let args = Self.parseHTTPPathToCLIArgs(rawPath)
-            let execBox = self.handler(args)
+            let sendResponse: ((Int, String)) -> Void = { execBox in
+                let statusText = execBox.0 == 200 ? "200 OK" : (execBox.0 == 401 ? "401 Unauthorized" : "400 Bad Request")
+                let bodyBytes = Array(execBox.1.utf8)
+                let header = "HTTP/1.1 \(statusText)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(bodyBytes.count)\r\nConnection: close\r\n\r\n"
+                var respData = Data(header.utf8)
+                respData.append(contentsOf: bodyBytes)
 
-            let statusText = execBox.0 == 200 ? "200 OK" : (execBox.0 == 401 ? "401 Unauthorized" : "400 Bad Request")
-            let bodyBytes = Array(execBox.1.utf8)
-            let header = "HTTP/1.1 \(statusText)\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(bodyBytes.count)\r\nConnection: close\r\n\r\n"
-            var respData = Data(header.utf8)
-            respData.append(contentsOf: bodyBytes)
+                conn.send(content: respData, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
 
-            conn.send(content: respData, completion: .contentProcessed { _ in
-                conn.cancel()
-            })
+            if NSApp?.isRunning == true {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else {
+                        conn.cancel()
+                        return
+                    }
+                    sendResponse(self.handler(args))
+                }
+            } else {
+                sendResponse(self.handler(args))
+            }
         }
     }
 

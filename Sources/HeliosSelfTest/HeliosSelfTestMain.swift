@@ -63,6 +63,7 @@ final class MockTopologyBackend: DisplayTopologyBackend {
     var simulatedDisplays: [DisplayDevice]
     var originsSet: [UInt32: CGPoint] = [:]
     var modesSet: [UInt32: Int32] = [:]
+    var failNextConnectAttempts: Int = 0
 
     init(displays: [DisplayDevice]) {
         self.simulatedDisplays = displays
@@ -73,6 +74,10 @@ final class MockTopologyBackend: DisplayTopologyBackend {
     }
 
     func setDisplayConnected(displayID: UInt32, uuid: String, connected: Bool) throws {
+        if connected && failNextConnectAttempts > 0 {
+            failNextConnectAttempts -= 1
+            throw TopologyError.transactionFailed(1000)
+        }
         guard let idx = simulatedDisplays.firstIndex(where: { $0.uuid == uuid }) else { return }
         simulatedDisplays[idx].isConnected = connected
         simulatedDisplays[idx].isOnline = connected
@@ -82,6 +87,8 @@ final class MockTopologyBackend: DisplayTopologyBackend {
             if let nextOnline = simulatedDisplays.firstIndex(where: { $0.isOnline }) {
                 simulatedDisplays[nextOnline].isMain = true
             }
+        } else if connected && !simulatedDisplays.contains(where: { $0.isOnline && $0.isMain }) {
+            simulatedDisplays[idx].isMain = true
         }
     }
 
@@ -184,26 +191,161 @@ struct HeliosSelfTestMain {
             )
             let mock = MockTopologyBackend(displays: [builtIn, external])
             let mgr = DisplayTopologyManager(backend: mock)
+            mgr.recoveryCooldownSeconds = 0
+            var recoveryCallbackCount = 0
+            mgr.onBuiltInAutoRecovered = { _ in recoveryCallbackCount += 1 }
 
-            // Disconnecting built-in while external is active MUST succeed
+            // 1a. Disconnecting built-in while external is active MUST succeed & record builtInClosedWithExternal=true, builtInAutoOpened=false
             try mgr.setConnected(selector: "UUID-BUILTIN", connected: false)
             try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, false, "Built-in should be soft-disconnected")
             try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-MATEVIEW")?.isMain, true, "MateView should become main display")
+            try t.checkEqual(mgr.builtInClosedWithExternal, true, "Must record built-in was closed while external connected")
+            try t.checkEqual(mgr.builtInAutoOpened, false, "Built-in is closed, not auto-opened")
 
-            // Disconnecting MateView now MUST be blocked by BlackoutGuard!
-            var blocked = false
+            // 1b. Soft-disconnecting external MateView while built-in is offline MUST auto-enable built-in & record builtInAutoOpened=true!
+            try mgr.setConnected(selector: "MateView", connected: false)
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-MATEVIEW")?.isOnline, false, "MateView should now be soft-disconnected")
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, true, "Built-in must auto-open when external is soft-disconnected")
+            try t.checkEqual(mgr.builtInClosedWithExternal, true, "builtInClosedWithExternal remains true while auto-opened")
+            try t.checkEqual(mgr.builtInAutoOpened, true, "builtInAutoOpened must be true after fallback auto-open")
+            try t.check(recoveryCallbackCount >= 1, "onBuiltInAutoRecovered fired during external soft-disconnect fallback")
+
+            // 1c. Disconnecting built-in now (when it is the sole online physical display) MUST be blocked by BlackoutGuard!
+            var blockedBuiltIn = false
             do {
-                try mgr.setConnected(selector: "MateView", connected: false)
+                try mgr.setConnected(selector: "UUID-BUILTIN", connected: false)
             } catch TopologyError.blackoutPrevented {
-                blocked = true
+                blockedBuiltIn = true
             }
-            try t.check(blocked, "BlackoutGuard must block disconnecting the last active display!")
+            try t.check(blockedBuiltIn, "BlackoutGuard must block disconnecting sole online built-in display!")
 
-            // Simulate sudden unplug of external monitor -> built-in MUST auto-recover!
+            // 1d. Desktop Mac (no built-in display): disconnecting sole external display MUST be blocked by BlackoutGuard!
+            let desktopMock = MockTopologyBackend(displays: [external])
+            let desktopMgr = DisplayTopologyManager(backend: desktopMock)
+            var blockedDesktop = false
+            do {
+                try desktopMgr.setConnected(selector: "MateView", connected: false)
+            } catch TopologyError.blackoutPrevented {
+                blockedDesktop = true
+            }
+            try t.check(blockedDesktop, "BlackoutGuard must block disconnecting sole external display on desktop Mac!")
+
+            // 1e. Reconnecting MateView MUST automatically close built-in again (since builtInAutoOpened == true)!
+            //     Then physical unplug of MateView when WindowServer spawns 'unkn'/'virt' headless dummy MUST auto-open built-in again!
+            try mgr.setConnected(selector: "MateView", connected: true)
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-MATEVIEW")?.isOnline, true, "MateView reconnected")
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, false, "Built-in MUST auto-close when external reconnects!")
+            try t.checkEqual(mgr.builtInClosedWithExternal, true, "builtInClosedWithExternal stays true after auto-close")
+            try t.checkEqual(mgr.builtInAutoOpened, false, "builtInAutoOpened resets to false once closed again")
+
+            let headlessDummy = DisplayDevice(
+                tagID: 99, displayID: 38, uuid: "E4B42F78-F4B4-4FBC-9784-A8D8BE71975D",
+                name: "", originalName: "", productName: "", kind: .external,
+                vendorNumber: 0x756E6B6E, modelNumber: 0x76697274, serialNumber: 0,
+                isConnected: true, isOnline: true, isActive: true, isMain: true,
+                bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080)
+            )
+            try t.checkEqual(headlessDummy.isSystemHeadlessFallback, true, "Must identify WindowServer 'unkn'/'virt' dummy")
+            mock.simulatedDisplays[1].isOnline = false
+            mock.simulatedDisplays[1].isActive = false
+            mock.simulatedDisplays[1].isMain = false
+            mock.simulatedDisplays.append(headlessDummy)
+            let prevRecoveries = recoveryCallbackCount
+            mgr.refresh()
+            try t.check(!mgr.displays.contains(where: { $0.displayID == 38 }), "Headless dummy display 38 must be filtered out")
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, true, "Built-in must auto-reconnect despite WindowServer dummy display!")
+            try t.checkEqual(mgr.builtInAutoOpened, true, "Hot-unplug auto-open sets builtInAutoOpened=true")
+            try t.checkEqual(recoveryCallbackCount, prevRecoveries + 1, "onBuiltInAutoRecovered fired on hot-unplug")
+            mock.simulatedDisplays.removeAll { $0.displayID == 38 }
+
+            // 1f. Physical cable re-plug -> Built-in auto-closes! Then unplug with software CGVirtualDisplay -> Built-in auto-opens & becomes Main!
+            let virtualDisp = DisplayDevice(
+                tagID: 4, displayID: 40, uuid: "UUID-VIRTUAL", name: "Helios 4K Virtual", originalName: "Helios 4K Virtual",
+                productName: "Helios 4K Virtual", kind: .virtualScreen, vendorNumber: 0x1E6D, modelNumber: 0x9001, serialNumber: 12345,
+                isOnline: true, isActive: true, isMain: true, bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080)
+            )
+            mock.simulatedDisplays[1].isOnline = true
+            mock.simulatedDisplays[1].isActive = true
+            mock.simulatedDisplays.append(virtualDisp)
+            mgr.refresh()
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, false, "Physical cable re-plug must auto-close built-in display!")
+            try t.checkEqual(mgr.builtInAutoOpened, false, "builtInAutoOpened cleared after physical re-plug auto-close")
+
             mock.simulatedDisplays[1].isOnline = false
             mock.simulatedDisplays[1].isActive = false
             mgr.refresh()
-            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, true, "Built-in must auto-reconnect on external unplug")
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, true, "Built-in must auto-reconnect even if CGVirtualDisplay is online")
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isMain, true, "Built-in must be promoted to Main over headless CGVirtualDisplay")
+            try t.checkEqual(mgr.builtInAutoOpened, true, "builtInAutoOpened=true after unplugging external")
+            mock.simulatedDisplays.removeAll { $0.uuid == "UUID-VIRTUAL" }
+
+            // 1g. Dual-Screen manual override + Hardware Mirror Mode:
+            //     Plug external back in (built-in auto-closes), then user explicitly turns built-in ON -> future unplug/replug keeps built-in ON!
+            mock.simulatedDisplays[1].isOnline = true
+            mock.simulatedDisplays[1].isActive = true
+            mgr.refresh()
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, false, "Auto-closed on re-plug")
+
+            try mgr.setConnected(selector: "UUID-BUILTIN", connected: true)
+            try t.checkEqual(mgr.builtInClosedWithExternal, false, "Manual open with external connected clears builtInClosedWithExternal")
+            try t.checkEqual(mgr.builtInAutoOpened, false, "Manual open clears builtInAutoOpened")
+
+            // Unplug & re-plug in Dual-Screen mode -> built-in MUST stay ON!
+            mock.simulatedDisplays[1].isOnline = false
+            mock.simulatedDisplays[1].isActive = false
+            mgr.refresh()
+            try t.checkEqual(mgr.builtInAutoOpened, false, "Built-in was already manually open, so not marked autoOpened")
+            mock.simulatedDisplays[1].isOnline = true
+            mock.simulatedDisplays[1].isActive = true
+            mgr.refresh()
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, true, "Built-in stays ON in Dual-Screen mode when external reconnects")
+
+            // Verify Hardware Mirror Mode (built-in online with isActive=false, isMirrored=true): both displays can safely disconnect
+            mock.simulatedDisplays[0].isOnline = true
+            mock.simulatedDisplays[0].isActive = false
+            mock.simulatedDisplays[0].isMirrored = true
+            mock.simulatedDisplays[0].mirrorMasterDisplayID = 5
+            mock.simulatedDisplays[1].isOnline = true
+            mock.simulatedDisplays[1].isActive = true
+            mock.simulatedDisplays[1].isMirrored = true
+            mgr.refresh()
+            try t.checkEqual(mgr.canSafelyDisconnect(mgr.resolveDisplay(uuid: "UUID-MATEVIEW")!), true, "Can disconnect mirror master when built-in mirror peer is online")
+            try t.checkEqual(mgr.canSafelyDisconnect(mgr.resolveDisplay(uuid: "UUID-BUILTIN")!), true, "Can disconnect mirror peer when external master is online")
+
+            // 1h. Transient WindowServer transaction failure on first hotplug recovery attempt -> succeeds on retry refresh
+            mock.simulatedDisplays[0].isMirrored = false
+            mock.simulatedDisplays[0].mirrorMasterDisplayID = 0
+            mock.simulatedDisplays[1].isMirrored = false
+            mgr.refresh()
+            try mgr.setConnected(selector: "UUID-BUILTIN", connected: false)
+            mock.failNextConnectAttempts = 1
+            mock.simulatedDisplays[1].isOnline = false
+            mock.simulatedDisplays[1].isActive = false
+            mgr.refresh()
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, false, "First attempt simulated transient WindowServer lock")
+            mgr.refresh()
+            try t.checkEqual(mgr.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, true, "Second refresh retry must bring built-in back online")
+
+            // 1i. Persistence across HeliosCoordinator restarts (config.json saves builtInClosedWithExternal & builtInAutoOpened)
+            let persistCfgURL = FileManager.default.temporaryDirectory.appendingPathComponent("helios-builtin-mem-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: persistCfgURL) }
+            let persistMock1 = MockTopologyBackend(displays: [builtIn, external])
+            let coord1 = HeliosCoordinator(topologyBackend: persistMock1, configURL: persistCfgURL)
+            try coord1.topology.setConnected(selector: "UUID-BUILTIN", connected: false)
+            persistMock1.simulatedDisplays[1].isOnline = false
+            persistMock1.simulatedDisplays[1].isActive = false
+            coord1.topology.refresh()
+            try t.checkEqual(coord1.topology.builtInClosedWithExternal, true)
+            try t.checkEqual(coord1.topology.builtInAutoOpened, true)
+
+            // Simulate app relaunch after user plugged MateView back in -> coord2 must load persisted state & auto-close built-in!
+            let persistMock2 = MockTopologyBackend(displays: [builtIn, external])
+            let coord2 = HeliosCoordinator(topologyBackend: persistMock2, configURL: persistCfgURL)
+            try t.checkEqual(coord2.topology.resolveDisplay(uuid: "UUID-BUILTIN")?.isOnline, false, "Relaunched coordinator auto-closed built-in from persisted state")
+            try t.checkEqual(coord2.topology.builtInClosedWithExternal, true)
+            try t.checkEqual(coord2.topology.builtInAutoOpened, false)
+            let cliState = coord2.commandRouter.execute(arguments: ["get", "-builtInState"]).output
+            try t.check(cliState.contains("\"builtInClosedWithExternal\":true") && cliState.contains("\"builtInOnline\":false"), "CLI -builtInState reflects persisted state")
         }
 
         // Suite 2: Adaptive Layout Anchors (All 16 Directions) & Configuration Protection
@@ -516,10 +658,15 @@ struct HeliosSelfTestMain {
 
             let onlineDisplays = displays.filter(\.isOnline)
             try t.check(!onlineDisplays.isEmpty, "At least 1 display must be actively online")
+            try t.check(!displays.contains(where: \.isSystemHeadlessFallback), "No system headless fallback dummy display in topology")
 
-            // If only 1 display is currently online (e.g. MateView while built-in is soft-disconnected), BlackoutGuard MUST protect it!
+            // If only 1 display is currently online, verify BlackoutGuard blocks built-in / desktop sole display while allowing external -> built-in fallback
             if onlineDisplays.count == 1, let sole = onlineDisplays.first {
-                try t.checkEqual(liveCoord.topology.canSafelyDisconnect(sole), false, "Live BlackoutGuard protects sole active display (\(sole.name))")
+                if sole.kind == .builtIn || !displays.contains(where: { $0.kind == .builtIn }) {
+                    try t.checkEqual(liveCoord.topology.canSafelyDisconnect(sole), false, "Live BlackoutGuard protects sole physical display (\(sole.name))")
+                } else {
+                    try t.checkEqual(liveCoord.topology.canSafelyDisconnect(sole), true, "External display can fall back to built-in display (\(sole.name))")
+                }
             }
 
             if let mainDisp = onlineDisplays.first(where: \.isMain) ?? onlineDisplays.first {

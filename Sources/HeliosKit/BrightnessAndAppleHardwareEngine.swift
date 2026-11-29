@@ -147,6 +147,37 @@ public final class BrightnessAndAppleEngine: ObservableObject {
         setBrightness(for: display, value: slider, ddc: ddc, colorManager: colorManager)
     }
 
+    /// Ensures a newly recovered built-in display is visibly lit (never stranded at 0% Mini-LED backlight or 0% software gamma).
+    public func ensureMinimumVisibleBrightness(
+        for display: DisplayDevice,
+        minimumSlider: Double = 0.55,
+        colorManager: ColorAndFilterManager
+    ) {
+        let softState = colorManager.colorState(for: display.uuid)
+        if softState.softwareBrightness < 0.15 {
+            _ = colorManager.updateColorState(for: display) { st in
+                st.softwareBrightness = 1.0
+            }
+        }
+
+        if ODAppleCanChangeBrightness(display.displayID) {
+            var hwVal: Float = 0.75
+            if ODAppleGetBrightness(display.displayID, &hwVal), hwVal < 0.08 {
+                let target = Float(min(1.0, max(0.25, minimumSlider)))
+                if ODAppleSetBrightness(display.displayID, target) {
+                    brightnessByUUID[display.uuid] = Double(target)
+                    ConsoleLogger.shared.log(
+                        .info,
+                        category: "BlackoutGuard",
+                        "内建显示屏当前硬件背光过低 (\(Int((hwVal * 100).rounded()))%)，已自动提升至 \(Int((target * 100).rounded()))%"
+                    )
+                }
+            }
+        } else if let cached = brightnessByUUID[display.uuid], cached < 0.08 {
+            brightnessByUUID[display.uuid] = minimumSlider
+        }
+    }
+
     // MARK: XDR / HDR Brightness Upscaling (EDR Headroom Unlocker up to 1600 Nits)
 
     @MainActor

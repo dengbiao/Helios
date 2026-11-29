@@ -198,6 +198,50 @@ public struct DisplayDevice: Identifiable, Codable, Equatable, Sendable {
         return Double(bounds.width) / widthInches
     }
 
+    /// True when this device represents a real physical display panel (BuiltIn, External monitor, or Sidecar iPad),
+    /// excluding headless software CGVirtualDisplay screens and macOS WindowServer internal fallback framebuffers.
+    public var isPhysicalDisplay: Bool {
+        guard !isSystemHeadlessFallback else { return false }
+        switch kind {
+        case .builtIn, .external, .sidecar:
+            return true
+        case .virtualScreen:
+            return false
+        }
+    }
+
+    /// Detects macOS SkyLight / WindowServer's internal headless fallback dummy display
+    /// (vendor 'unkn' = 0x756E6B6E / 1970170734, model 'virt' = 0x76697274 / 1986622068),
+    /// which WindowServer creates automatically whenever all physical displays are unplugged or soft-disabled.
+    public var isSystemHeadlessFallback: Bool {
+        Self.isSystemHeadlessFallbackDisplay(
+            isBuiltIn: kind == .builtIn,
+            vendorNumber: vendorNumber,
+            modelNumber: modelNumber,
+            serialNumber: serialNumber,
+            rawName: originalName.isEmpty ? name : originalName
+        )
+    }
+
+    public static func isSystemHeadlessFallbackDisplay(
+        isBuiltIn: Bool,
+        vendorNumber: UInt32,
+        modelNumber: UInt32,
+        serialNumber: UInt32,
+        rawName: String?
+    ) -> Bool {
+        guard !isBuiltIn else { return false }
+        // 'unkn' (0x756E6B6E = 1970170734) + 'virt' (0x76697274 = 1986622068)
+        if vendorNumber == 0x756E6B6E && modelNumber == 0x76697274 {
+            return true
+        }
+        let trimmed = (rawName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if vendorNumber == 0x756E6B6E && serialNumber == 0 && trimmed.isEmpty {
+            return true
+        }
+        return false
+    }
+
     public init(
         tagID: Int,
         displayID: UInt32,
